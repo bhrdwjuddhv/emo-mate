@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useLocation } from "react-router-dom";
-import { Video } from "lucide-react";
+import { Mic, Video } from "lucide-react";
 import socket, { connectSocket } from "../socket/socket.jsx";
+import { createPeerConnection } from "../lib/webrtc";
 import {
   api,
   buildApiUrl,
@@ -14,6 +15,7 @@ import {
 import ChatHeader from "../components/chat/ChatHeader";
 import MessageBubble from "../components/chat/MessageBubble";
 import ChatInput from "../components/chat/ChatInput";
+import ReportModal from "../components/ReportModal";
 
 const formatTime = () =>
   new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -21,7 +23,9 @@ const formatTime = () =>
 export default function ChatRoomPage() {
   const { roomId } = useParams();
   const location = useLocation();
-  const queryName = new URLSearchParams(location.search).get("name")?.trim();
+  const searchParams = new URLSearchParams(location.search);
+  const queryName = searchParams.get("name")?.trim();
+  const inviteToken = searchParams.get("invite")?.trim() || "";
   const name = queryName || getStoredUser() || "Anonymous";
 
   const [message, setMessage] = useState("");
@@ -30,11 +34,13 @@ export default function ChatRoomPage() {
   const [noticeTone, setNoticeTone] = useState("info"); // "info" | "success" | "warning"
   const [peerName, setPeerName] = useState("");
   const [inCall, setInCall] = useState(false);
+  const [hasVideo, setHasVideo] = useState(true);
   const [hasRemoteStream, setHasRemoteStream] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [isCameraOff, setIsCameraOff] = useState(false);
   const [notifying, setNotifying] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
 
   const bottomRef = useRef(null);
   const localVideoRef = useRef(null);
@@ -66,46 +72,63 @@ export default function ChatRoomPage() {
       remoteVideoRef.current.srcObject = null;
     }
     setInCall(false);
+    setHasVideo(true);
     setHasRemoteStream(false);
     setIsMuted(false);
     setIsCameraOff(false);
   }, []);
 
-  const createPeerWithMedia = useCallback(async () => {
-    cleanupPeer();
-    const peer = new RTCPeerConnection();
-    peerRef.current = peer;
+  const createPeerWithMedia = useCallback(
+    async ({ video = true } = {}) => {
+      cleanupPeer();
+      const peer = createPeerConnection();
+      peerRef.current = peer;
 
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: true,
-      audio: true,
-    });
-    localStreamRef.current = stream;
-    setInCall(true);
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video,
+        audio: true,
+      });
+      localStreamRef.current = stream;
+      setHasVideo(video);
+      setInCall(true);
 
-    if (localVideoRef.current) {
-      localVideoRef.current.srcObject = stream;
-    }
-    stream.getTracks().forEach((track) => peer.addTrack(track, stream));
+      if (localVideoRef.current) {
+        localVideoRef.current.srcObject = stream;
+      }
+      stream.getTracks().forEach((track) => peer.addTrack(track, stream));
 
-    peer.ontrack = (event) => {
-      if (event.streams[0]) {
-        remoteStreamRef.current = event.streams[0];
-        setHasRemoteStream(true);
-        if (remoteVideoRef.current) {
-          remoteVideoRef.current.srcObject = event.streams[0];
+      peer.ontrack = (event) => {
+        if (event.streams[0]) {
+          remoteStreamRef.current = event.streams[0];
+          setHasRemoteStream(true);
+          if (remoteVideoRef.current) {
+            remoteVideoRef.current.srcObject = event.streams[0];
+          }
         }
-      }
-    };
+      };
 
-    peer.onicecandidate = (e) => {
-      if (e.candidate) {
-        socket.emit("ice-candidate", { roomId, candidate: e.candidate });
-      }
-    };
+      peer.onicecandidate = (e) => {
+        if (e.candidate) {
+          socket.emit("ice-candidate", { roomId, candidate: e.candidate });
+        }
+      };
 
-    return peer;
-  }, [cleanupPeer, roomId]);
+      peer.onconnectionstatechange = () => {
+        if (
+          peer.connectionState === "failed" ||
+          peer.connectionState === "disconnected"
+        ) {
+          showNotice(
+            "Call connection weakened or disconnected. Check your network.",
+            "warning"
+          );
+        }
+      };
+
+      return peer;
+    },
+    [cleanupPeer, roomId, showNotice]
+  );
 
   useEffect(() => {
     if (inCall && localVideoRef.current && localStreamRef.current) {
@@ -131,12 +154,8 @@ export default function ChatRoomPage() {
 
     try {
       const url = buildApiUrl("/notifications/call-invite");
-      await api.post(
-        url,
-        { roomId },
-        { headers: getAuthHeaders() }
-      );
-      showNotice("Listener notified on Telegram with the join link.", "success");
+      await api.post(url, { roomId }, { headers: getAuthHeaders() });
+      showNotice("Listener notified on Telegram with a signed join link.", "success");
     } catch (err) {
       showNotice(
         getApiErrorMessage(
@@ -152,7 +171,7 @@ export default function ChatRoomPage() {
 
   // Socket.IO + WebRTC
   useEffect(() => {
-    const activeSocket = connectSocket();
+    const activeSocket = connectSocket({ inviteToken });
     activeSocket.emit("join-room", { roomId, name });
 
     const handleUserJoined = async (data) => {
@@ -160,7 +179,6 @@ export default function ChatRoomPage() {
       setPeerName(joinedName);
       showNotice(`${joinedName} joined the conversation.`, "success");
 
-      // If caller started the call before the listener arrived, send the offer now
       if (
         peerRef.current &&
         localStreamRef.current &&
@@ -192,7 +210,9 @@ export default function ChatRoomPage() {
 
     const handleOffer = async (offer) => {
       try {
-        const peer = await createPeerWithMedia();
+        const wantsVideo =
+          typeof offer?.sdp === "string" && offer.sdp.includes("m=video");
+        const peer = await createPeerWithMedia({ video: wantsVideo });
         await peer.setRemoteDescription(offer);
         const answer = await peer.createAnswer();
         await peer.setLocalDescription(answer);
@@ -200,7 +220,7 @@ export default function ChatRoomPage() {
       } catch {
         cleanupPeer();
         showNotice(
-          "Could not answer video call. Check camera/mic permissions.",
+          "Could not answer call. Check camera/microphone permissions.",
           "warning"
         );
       }
@@ -231,6 +251,10 @@ export default function ChatRoomPage() {
       );
     };
 
+    const handleRoomError = (data) => {
+      showNotice(data?.error || "Unable to join this room.", "warning");
+    };
+
     const handleUserLeft = (data) => {
       setPeerName("");
       showNotice(
@@ -252,6 +276,7 @@ export default function ChatRoomPage() {
     activeSocket.on("answer", handleAnswer);
     activeSocket.on("ice-candidate", handleIceCandidate);
     activeSocket.on("room-full", handleRoomFull);
+    activeSocket.on("room-error", handleRoomError);
     activeSocket.on("user-left", handleUserLeft);
     activeSocket.on("connect_error", handleConnectError);
 
@@ -263,11 +288,12 @@ export default function ChatRoomPage() {
       activeSocket.off("answer", handleAnswer);
       activeSocket.off("ice-candidate", handleIceCandidate);
       activeSocket.off("room-full", handleRoomFull);
+      activeSocket.off("room-error", handleRoomError);
       activeSocket.off("user-left", handleUserLeft);
       activeSocket.off("connect_error", handleConnectError);
       cleanupPeer();
     };
-  }, [roomId, name, createPeerWithMedia, cleanupPeer, showNotice]);
+  }, [roomId, name, inviteToken, createPeerWithMedia, cleanupPeer, showNotice]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -294,9 +320,9 @@ export default function ChatRoomPage() {
     setMessage("");
   };
 
-  const startCall = async () => {
+  const startCall = async ({ video = true } = {}) => {
     try {
-      const peer = await createPeerWithMedia();
+      const peer = await createPeerWithMedia({ video });
       const offer = await peer.createOffer();
       await peer.setLocalDescription(offer);
       socket.emit("offer", { roomId, offer });
@@ -304,7 +330,9 @@ export default function ChatRoomPage() {
     } catch {
       cleanupPeer();
       showNotice(
-        "Could not start video call. Check camera/mic permissions.",
+        video
+          ? "Could not start video call. Check camera/mic permissions."
+          : "Could not start voice call. Check microphone permissions.",
         "warning"
       );
     }
@@ -329,13 +357,29 @@ export default function ChatRoomPage() {
   };
 
   const handleCopyLink = async () => {
-    const inviteUrl = `${window.location.origin}/room/${encodeURIComponent(
+    let inviteUrl = `${window.location.origin}/room/${encodeURIComponent(
       roomId
     )}?name=Listener`;
+
+    if (getStoredToken()) {
+      try {
+        const res = await api.post(
+          buildApiUrl("/rooms/invite"),
+          { roomId },
+          { headers: getAuthHeaders() }
+        );
+        if (typeof res?.data?.joinUrl === "string" && res.data.joinUrl.trim()) {
+          inviteUrl = res.data.joinUrl.trim();
+        }
+      } catch {
+        // Fallback to plain URL if backend invite route is unreachable
+      }
+    }
+
     try {
       await navigator.clipboard.writeText(inviteUrl);
       setCopied(true);
-      showNotice("Join link copied to clipboard.", "success");
+      showNotice("Invite link copied to clipboard.", "success");
       setTimeout(() => setCopied(false), 2000);
     } catch {
       showNotice(`Share this link: ${inviteUrl}`, "info");
@@ -351,7 +395,9 @@ export default function ChatRoomPage() {
 
   const statusText = inCall
     ? hasRemoteStream
-      ? "Call connected"
+      ? hasVideo
+        ? "Video call connected"
+        : "Voice call connected"
       : "Calling — waiting for listener"
     : peerName
     ? `${peerName} is here`
@@ -361,9 +407,11 @@ export default function ChatRoomPage() {
     <div className="h-screen flex flex-col bg-[#020517] overflow-hidden">
       <ChatHeader
         listenerName={peerName || `Room: ${roomId}`}
+        roomId={roomId}
         statusText={statusText}
         isConnected={Boolean(peerName)}
         inCall={inCall}
+        hasVideo={hasVideo}
         isMuted={isMuted}
         isCameraOff={isCameraOff}
         notifying={notifying}
@@ -374,6 +422,7 @@ export default function ChatRoomPage() {
         onToggleCamera={handleToggleCamera}
         onNotifyListener={notifyListener}
         onCopyLink={handleCopyLink}
+        onOpenReport={() => setReportOpen(true)}
       />
 
       {statusNotice && (
@@ -385,18 +434,30 @@ export default function ChatRoomPage() {
         </div>
       )}
 
-      {/* Video call stage (only visible while a call is active) */}
+      {/* Call stage (only visible while a call is active) */}
       {inCall && (
         <div className="border-b border-[#5048e5]/20 bg-[#070c1f] px-4 py-3">
           <div className="mx-auto grid max-w-4xl grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="relative aspect-video overflow-hidden rounded-xl border border-[#5048e5]/30 bg-[#0f1729]">
+            <div className="relative aspect-video overflow-hidden rounded-xl border border-[#5048e5]/30 bg-[#0f1729] flex items-center justify-center">
               <video
                 ref={localVideoRef}
                 autoPlay
                 muted
                 playsInline
-                className="h-full w-full object-cover -scale-x-100"
+                className={`h-full w-full object-cover -scale-x-100 ${
+                  hasVideo && !isCameraOff ? "block" : "hidden"
+                }`}
               />
+              {(!hasVideo || isCameraOff) && (
+                <div className="flex flex-col items-center gap-2 text-center px-4">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[#5048e5]/20 text-[#91c3fd]">
+                    <Mic className="h-5 w-5" />
+                  </div>
+                  <p className="text-xs text-white/70">
+                    {hasVideo ? "Camera turned off" : "Voice-only call active"}
+                  </p>
+                </div>
+              )}
               <span className="absolute bottom-2 left-2 rounded-md bg-black/60 px-2 py-0.5 text-[11px] text-white">
                 You ({name})
               </span>
@@ -408,20 +469,26 @@ export default function ChatRoomPage() {
                 autoPlay
                 playsInline
                 className={`h-full w-full object-cover ${
-                  hasRemoteStream ? "block" : "hidden"
+                  hasRemoteStream && hasVideo ? "block" : "hidden"
                 }`}
               />
-              {!hasRemoteStream && (
+              {(!hasRemoteStream || !hasVideo) && (
                 <div className="flex flex-col items-center gap-2 text-center px-4">
                   <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[#5048e5]/20 text-[#91c3fd]">
-                    <Video className="h-5 w-5" />
+                    {hasVideo ? (
+                      <Video className="h-5 w-5" />
+                    ) : (
+                      <Mic className="h-5 w-5" />
+                    )}
                   </div>
                   <p className="text-xs text-white/70">
-                    Waiting for listener to join the call…
+                    {hasRemoteStream
+                      ? `${peerName || "Listener"} is on audio`
+                      : "Waiting for listener to join the call…"}
                   </p>
                 </div>
               )}
-              {hasRemoteStream && (
+              {hasRemoteStream && hasVideo && (
                 <span className="absolute bottom-2 left-2 rounded-md bg-black/60 px-2 py-0.5 text-[11px] text-white">
                   {peerName || "Listener"}
                 </span>
@@ -440,7 +507,10 @@ export default function ChatRoomPage() {
                 This is a safe, private space to share.
               </p>
               <p className="mt-1 text-xs text-white/55">
-                Start typing below, or click <strong className="text-white/80">Start Call</strong> to alert a listener on Telegram.
+                Start typing below, or click{" "}
+                <strong className="text-white/80">Voice</strong> /{" "}
+                <strong className="text-white/80">Start Call</strong> to alert a
+                listener on Telegram.
               </p>
             </div>
           ) : (
@@ -461,6 +531,13 @@ export default function ChatRoomPage() {
         value={message}
         onChange={(e) => setMessage(e.target.value)}
         onSend={handleSendMessage}
+      />
+
+      <ReportModal
+        isOpen={reportOpen}
+        onClose={() => setReportOpen(false)}
+        roomId={roomId}
+        title="Report an issue in this room"
       />
     </div>
   );

@@ -5,9 +5,14 @@ const socket = io(getSocketUrl(), {
   autoConnect: false,
 });
 
-export const connectSocket = () => {
+export const connectSocket = ({ inviteToken } = {}) => {
   const token = getStoredToken();
-  socket.auth = token ? { token } : {};
+  const auth = {};
+  if (token) auth.token = token;
+  if (typeof inviteToken === "string" && inviteToken.trim()) {
+    auth.inviteToken = inviteToken.trim();
+  }
+  socket.auth = auth;
   if (!socket.connected) {
     socket.connect();
   }

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   Star,
   MessageCircle,
@@ -9,8 +10,10 @@ import {
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import ReportModal from "@/components/ReportModal";
 
 export default function UserToListener() {
+  const [reportOpen, setReportOpen] = useState(false);
   const listener = {
     id: "L-001",
     name: "Listener L-001",
@@ -171,6 +174,7 @@ Your feelings are valid, and you are not alone here.`,
             <h2 className="text-[#91c3fd] font-semibold">Safety &amp; Trust</h2>
             <button
               type="button"
+              onClick={() => setReportOpen(true)}
               className="inline-flex items-center gap-2 border border-red-500/70 bg-transparent text-red-400 hover:bg-red-500 hover:text-white rounded-lg px-4 py-2 text-sm font-medium transition-colors"
             >
               <AlertCircle className="w-4 h-4" />
@@ -184,6 +188,13 @@ Your feelings are valid, and you are not alone here.`,
           </p>
         </Card>
       </div>
+
+      <ReportModal
+        isOpen={reportOpen}
+        onClose={() => setReportOpen(false)}
+        listenerId={listener.id}
+        title={`Report ${listener.name}`}
+      />
     </div>
   );
 }

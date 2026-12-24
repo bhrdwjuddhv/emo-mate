@@ -1,4 +1,8 @@
-import { extractBearerToken, verifyToken } from "../utils/auth.js";
+import {
+  extractBearerToken,
+  verifyRoomInviteToken,
+  verifyToken,
+} from "../utils/auth.js";
 import { isNonEmptyString, isPlainObject } from "../utils/validation.js";
 
 const MAX_ROOM_SIZE = 2;
@@ -31,10 +35,12 @@ const getActiveRoomCount = (socket) => {
 const initSocket = (io) => {
   io.use((socket, next) => {
     const authToken = socket.handshake.auth?.token;
+    const inviteToken = socket.handshake.auth?.inviteToken;
     const headerToken = extractBearerToken(
       socket.handshake.headers?.authorization
     );
-    const hasAuthToken = authToken !== undefined && authToken !== null && authToken !== "";
+    const hasAuthToken =
+      authToken !== undefined && authToken !== null && authToken !== "";
     const token = hasAuthToken ? authToken : headerToken;
 
     if (token !== null && token !== undefined) {
@@ -46,6 +52,18 @@ const initSocket = (io) => {
         return next();
       } catch {
         return next(new Error("Invalid or expired token"));
+      }
+    }
+
+    if (inviteToken !== undefined && inviteToken !== null && inviteToken !== "") {
+      if (typeof inviteToken !== "string" || !inviteToken.trim()) {
+        return next(new Error("Invalid or expired invite link"));
+      }
+      try {
+        socket.data.invite = verifyRoomInviteToken(inviteToken.trim());
+        return next();
+      } catch {
+        return next(new Error("Invalid or expired invite link"));
       }
     }
 
@@ -66,12 +84,23 @@ const initSocket = (io) => {
 
       const roomId = payload.roomId.trim();
       const authenticatedUser = socket.data.user;
+      const invite = socket.data.invite;
+
+      if (!authenticatedUser && invite && invite.roomId !== roomId) {
+        socket.emit("room-error", {
+          error: "Invite token is not valid for this room",
+        });
+        return;
+      }
+
       const displayName = authenticatedUser
         ? sanitizeDisplayName(
             authenticatedUser.username ||
               authenticatedUser.fullname ||
               authenticatedUser.sub
           )
+        : invite
+        ? "Listener"
         : sanitizeDisplayName(payload.name);
 
       if (socket.rooms.has(roomId)) {

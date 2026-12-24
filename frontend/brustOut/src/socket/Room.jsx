@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useLocation } from "react-router-dom";
 import socket, { connectSocket } from "../socket/socket.jsx";
+import { createPeerConnection } from "../lib/webrtc";
 import { getStoredUser } from "../lib/api";
 
 export default function Room() {
   const { roomId } = useParams();
-  const queryName = new URLSearchParams(useLocation().search).get("name")?.trim();
+  const searchParams = new URLSearchParams(useLocation().search);
+  const queryName = searchParams.get("name")?.trim();
+  const inviteToken = searchParams.get("invite")?.trim() || "";
   const name = queryName || getStoredUser() || "Anonymous";
 
   const [message, setMessage] = useState("");
@@ -29,7 +32,7 @@ export default function Room() {
 
   const createPeerWithMedia = useCallback(async () => {
     cleanupPeer();
-    const peer = new RTCPeerConnection();
+    const peer = createPeerConnection();
     peerRef.current = peer;
 
     const stream = await navigator.mediaDevices.getUserMedia({
@@ -66,7 +69,7 @@ export default function Room() {
   };
 
   useEffect(() => {
-    const activeSocket = connectSocket();
+    const activeSocket = connectSocket({ inviteToken });
     activeSocket.emit("join-room", { roomId, name });
 
     const handleReceiveMessage = (data) => {
@@ -108,7 +111,7 @@ export default function Room() {
       activeSocket.off("ice-candidate", handleIceCandidate);
       cleanupPeer();
     };
-  }, [roomId, name, createPeerWithMedia, cleanupPeer]);
+  }, [roomId, name, inviteToken, createPeerWithMedia, cleanupPeer]);
 
   const sendMessage = () => {
     const trimmed = message.trim();

@@ -1,9 +1,17 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { Star } from "lucide-react";
-import { api, buildApiUrl, getApiErrorMessage } from "../lib/api";
+import {
+  api,
+  buildApiUrl,
+  getApiErrorMessage,
+  getAuthHeaders,
+} from "../lib/api";
 
 export default function FeedbackPage() {
+  const location = useLocation();
+  const roomId = new URLSearchParams(location.search).get("room")?.trim() || "";
+
   const [rating, setRating] = useState(0);
   const [experience, setExperience] = useState("");
   const [feeling, setFeeling] = useState("");
@@ -25,6 +33,11 @@ export default function FeedbackPage() {
     e.preventDefault();
     if (submitting || submitted) return;
 
+    if (rating < 1 || rating > 5) {
+      setError("Please select a star rating before submitting.");
+      return;
+    }
+
     setError("");
     setSubmitting(true);
 
@@ -34,23 +47,17 @@ export default function FeedbackPage() {
       feeling,
       likedMost,
       thoughts: thoughts.trim(),
-      createdAt: new Date().toISOString(),
+      ...(roomId ? { roomId } : {}),
     };
 
     try {
       const url = buildApiUrl("/api/feedback");
-      await api.post(url, payload);
+      await api.post(url, payload, { headers: getAuthHeaders() });
       setSubmitted(true);
     } catch (err) {
-      if (err?.response?.status === 404) {
-        setError(
-          "Feedback submission is not connected on the backend yet. Please try again later."
-        );
-      } else {
-        setError(
-          getApiErrorMessage(err, "Unable to submit feedback right now.")
-        );
-      }
+      setError(
+        getApiErrorMessage(err, "Unable to submit feedback right now.")
+      );
     } finally {
       setSubmitting(false);
     }

@@ -5,9 +5,16 @@ import bcrypt from "bcrypt";
 
 import User from "../schema/User.schema.js";
 import Listener from "../schema/Listener.schema.js";
+import Feedback from "../schema/Feedback.schema.js";
+import Report from "../schema/Report.schema.js";
 import { createApp } from "../config/app.js";
 import initSocket from "../socket/socket.js";
-import { signToken, verifyToken } from "../utils/auth.js";
+import {
+  signRoomInviteToken,
+  signToken,
+  verifyRoomInviteToken,
+  verifyToken,
+} from "../utils/auth.js";
 import { createRateLimiter } from "../utils/rateLimit.js";
 import {
   isValidEmail,
@@ -611,13 +618,18 @@ describe("HTTP routes", () => {
         body: JSON.stringify({ roomId: "room-123", name: "SpoofedName" }),
       });
       assert.equal(ok.status, 200);
-      assert.deepEqual(ok.body, { notified: true, recipients: 2 });
+      assert.equal(ok.body.notified, true);
+      assert.equal(ok.body.recipients, 2);
       assert.equal(sentPayloads.length, 1);
       assert.equal(sentPayloads[0].callerName, "quietriver");
-      assert.equal(
-        sentPayloads[0].joinUrl,
-        "https://emomate.vercel.app/room/room-123?name=Listener"
-      );
+      const inviteUrl = new URL(sentPayloads[0].joinUrl);
+      assert.equal(inviteUrl.origin, "https://emomate.vercel.app");
+      assert.equal(inviteUrl.pathname, "/room/room-123");
+      assert.equal(inviteUrl.searchParams.get("name"), "Listener");
+      const inviteToken = inviteUrl.searchParams.get("invite");
+      assert.ok(inviteToken);
+      assert.equal(verifyRoomInviteToken(inviteToken).roomId, "room-123");
+      assert.throws(() => verifyToken(inviteToken));
 
       // Cooldown blocks repeat alert for same room
       const cooled = await jsonFetch(`${baseUrl}/notifications/call-invite`, {
@@ -635,6 +647,92 @@ describe("HTTP routes", () => {
       if (savedFrontend === undefined) delete process.env.FRONTEND_URL;
       else process.env.FRONTEND_URL = savedFrontend;
     }
+  });
+
+  test("health, rooms/invite, feedback, and reports endpoints work cleanly", async (t) => {
+    const { server, baseUrl } = await startTestServer();
+    servers.push(server);
+
+    const health = await jsonFetch(`${baseUrl}/health`);
+    assert.equal(health.status, 200);
+    assert.equal(health.body.status, "ok");
+    assert.equal(typeof health.body.uptimeSeconds, "number");
+
+    // Invite token cannot authenticate /rooms/invite
+    const inviteOnly = signRoomInviteToken({ roomId: "room-999" });
+    const rejectedInvite = await jsonFetch(`${baseUrl}/rooms/invite`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${inviteOnly}` },
+      body: JSON.stringify({ roomId: "room-999" }),
+    });
+    assert.equal(rejectedInvite.status, 401);
+
+    const userToken = signToken({
+      sub: "507f1f77bcf86cd799439011",
+      username: "quietriver",
+      role: "user",
+    });
+    const createdInvite = await jsonFetch(`${baseUrl}/rooms/invite`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${userToken}` },
+      body: JSON.stringify({ roomId: "room-999" }),
+    });
+    assert.equal(createdInvite.status, 200);
+    assert.equal(
+      verifyRoomInviteToken(createdInvite.body.inviteToken).roomId,
+      "room-999"
+    );
+
+    // Feedback validation & save (anonymous allowed)
+    const badFeedback = await jsonFetch(`${baseUrl}/api/feedback`, {
+      method: "POST",
+      body: JSON.stringify({ rating: 0 }),
+    });
+    assert.equal(badFeedback.status, 400);
+
+    t.mock.method(Feedback.prototype, "save", async function () {
+      assert.equal(this.rating, 5);
+      assert.equal(this.experience, "Excellent");
+      assert.equal(this.roomId, "room-999");
+      return { _id: "507f1f77bcf86cd799439033" };
+    });
+    const goodFeedback = await jsonFetch(`${baseUrl}/api/feedback`, {
+      method: "POST",
+      body: JSON.stringify({
+        rating: 5,
+        experience: "Excellent",
+        feeling: "Yes, much better",
+        likedMost: ["Good listener"],
+        thoughts: "  Felt heard  ",
+        roomId: "room-999",
+      }),
+    });
+    assert.equal(goodFeedback.status, 201);
+    assert.equal(goodFeedback.body.feedbackId, "507f1f77bcf86cd799439033");
+
+    // Report validation & save
+    const badReport = await jsonFetch(`${baseUrl}/api/reports`, {
+      method: "POST",
+      body: JSON.stringify({ reason: "NotAReason" }),
+    });
+    assert.equal(badReport.status, 400);
+
+    t.mock.method(Report.prototype, "save", async function () {
+      assert.equal(this.reason, "Harassment");
+      assert.equal(String(this.reporterId), "507f1f77bcf86cd799439011");
+      return { _id: "507f1f77bcf86cd799439044" };
+    });
+    const goodReport = await jsonFetch(`${baseUrl}/api/reports`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${userToken}` },
+      body: JSON.stringify({
+        reason: "Harassment",
+        details: "Rude message",
+        roomId: "room-999",
+      }),
+    });
+    assert.equal(goodReport.status, 201);
+    assert.equal(goodReport.body.reportId, "507f1f77bcf86cd799439044");
   });
 });
 
@@ -787,5 +885,17 @@ describe("Socket.IO handlers", () => {
       () => connectSocket("s3"),
       /Authentication required/
     );
+
+    // Room-scoped invite token works under REQUIRE_SOCKET_AUTH and is locked to its room
+    const inviteToken = signRoomInviteToken({ roomId: "room-invite-1" });
+    const listenerSocket = await connectSocket("s4", { auth: { inviteToken } });
+    listenerSocket.trigger("join-room", { roomId: "other-room", name: "Hacker" });
+    assert.equal(listenerSocket.emitted[0].event, "room-error");
+    assert.equal(listenerSocket.rooms.has("other-room"), false);
+
+    listenerSocket.trigger("join-room", { roomId: "room-invite-1", name: "Spoof" });
+    assert.equal(listenerSocket.rooms.has("room-invite-1"), true);
+    listenerSocket.trigger("send-message", { roomId: "room-invite-1", message: "Here to listen" });
+    assert.equal(listenerSocket.roomEmits[1].args[0].name, "Listener");
   });
 });

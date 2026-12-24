@@ -40,10 +40,43 @@ export const signToken = (payload) =>
     expiresIn: process.env.JWT_EXPIRES_IN || "7d",
   });
 
-export const verifyToken = (token) =>
-  jwt.verify(token, getJwtSecret(), {
+export const verifyToken = (token) => {
+  const decoded = jwt.verify(token, getJwtSecret(), {
     algorithms: ["HS256"],
   });
+  if (decoded?.type === "room_invite") {
+    throw new Error("Invite token cannot be used as an account token");
+  }
+  return decoded;
+};
+
+export const signRoomInviteToken = ({ roomId, role = "listener" }) =>
+  jwt.sign(
+    {
+      type: "room_invite",
+      roomId,
+      role,
+    },
+    getJwtSecret(),
+    {
+      algorithm: "HS256",
+      expiresIn: process.env.ROOM_INVITE_EXPIRES_IN || "2h",
+    }
+  );
+
+export const verifyRoomInviteToken = (token) => {
+  const decoded = jwt.verify(token, getJwtSecret(), {
+    algorithms: ["HS256"],
+  });
+  if (
+    decoded?.type !== "room_invite" ||
+    typeof decoded.roomId !== "string" ||
+    !decoded.roomId.trim()
+  ) {
+    throw new Error("Invalid room invite token");
+  }
+  return decoded;
+};
 
 export const extractBearerToken = (headerValue) => {
   if (typeof headerValue !== "string") return null;
@@ -64,4 +97,16 @@ export const requireAuth = (req, res, next) => {
   } catch {
     return res.status(401).json({ error: "Invalid or expired token" });
   }
+};
+
+export const attachOptionalUser = (req, _res, next) => {
+  const token = extractBearerToken(req.headers.authorization);
+  if (!token) return next();
+
+  try {
+    req.user = verifyToken(token);
+  } catch {
+    req.user = undefined;
+  }
+  return next();
 };

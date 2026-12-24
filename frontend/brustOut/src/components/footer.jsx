@@ -48,17 +48,23 @@ export default function Footer() {
         >
           About Us
         </Link>
-        <a
-          href="mailto:emomate9@gmail.com"
+        <Link
+          to="/contact"
           className="link link-hover text-white/70 hover:text-[#91c3fd]"
         >
           Contact
-        </a>
+        </Link>
         <Link
           to="/feedback"
           className="link link-hover text-white/70 hover:text-[#91c3fd]"
         >
           Feedback
+        </Link>
+        <Link
+          to="/crisis-resources"
+          className="link link-hover text-red-300 hover:text-red-200"
+        >
+          Crisis Help
         </Link>
       </nav>
 

@@ -7,7 +7,17 @@ import bcrypt from "bcrypt";
 
 import User from "../schema/User.schema.js";
 import Listener from "../schema/Listener.schema.js";
-import { requireAuth, signToken } from "../utils/auth.js";
+import Feedback, {
+  FEEDBACK_EXPERIENCES,
+  FEEDBACK_FEELINGS,
+} from "../schema/Feedback.schema.js";
+import Report, { REPORT_REASONS } from "../schema/Report.schema.js";
+import {
+  attachOptionalUser,
+  requireAuth,
+  signRoomInviteToken,
+  signToken,
+} from "../utils/auth.js";
 import { createRateLimiter } from "../utils/rateLimit.js";
 import {
   getFrontendBaseUrl,
@@ -130,6 +140,24 @@ export const createApp = ({ sendCallInvite = sendTelegramCallInvite } = {}) => {
     message: "Too many call notifications sent. Please wait before trying again.",
   });
 
+  const roomInviteLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 30,
+    message: "Too many invite link requests. Please try again later.",
+  });
+
+  const feedbackLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 10,
+    message: "Too many feedback submissions. Please try again later.",
+  });
+
+  const reportLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 10,
+    message: "Too many reports submitted. Please wait before trying again.",
+  });
+
   const parsedCooldown = Number(process.env.CALL_INVITE_COOLDOWN_MS);
   const callInviteCooldownMs =
     Number.isFinite(parsedCooldown) && parsedCooldown > 0
@@ -148,6 +176,16 @@ export const createApp = ({ sendCallInvite = sendTelegramCallInvite } = {}) => {
 
   app.get("/", (req, res) => {
     res.send("EmoMate Backend is Live 🚀");
+  });
+
+  app.get("/health", (req, res) => {
+    res.status(200).json({
+      status: "ok",
+      database:
+        mongoose.connection.readyState === 1 ? "connected" : "disconnected",
+      telegramConfigured: isTelegramConfigured(),
+      uptimeSeconds: Math.floor(process.uptime()),
+    });
   });
 
   // Username generator
@@ -429,6 +467,36 @@ export const createApp = ({ sendCallInvite = sendTelegramCallInvite } = {}) => {
     })
   );
 
+  // Generate a signed, expiring listener invite link for a room
+  app.post(
+    "/rooms/invite",
+    requireAuth,
+    roomInviteLimiter,
+    asyncHandler(async (req, res) => {
+      const body = isPlainObject(req.body) ? req.body : {};
+      const rawRoomId = body.roomId;
+
+      if (typeof rawRoomId !== "string" || !ROOM_ID_PATTERN.test(rawRoomId.trim())) {
+        return res.status(400).json({
+          error:
+            "Invalid roomId. Use 3-128 letters, numbers, hyphens, or underscores.",
+        });
+      }
+
+      const roomId = rawRoomId.trim();
+      const inviteToken = signRoomInviteToken({ roomId, role: "listener" });
+      const joinUrl = `${getFrontendBaseUrl()}/room/${encodeURIComponent(
+        roomId
+      )}?name=Listener&invite=${encodeURIComponent(inviteToken)}`;
+
+      return res.status(200).json({
+        roomId,
+        inviteToken,
+        joinUrl,
+      });
+    })
+  );
+
   // Notify listeners via Telegram when a user starts a call
   app.post(
     "/notifications/call-invite",
@@ -469,9 +537,10 @@ export const createApp = ({ sendCallInvite = sendTelegramCallInvite } = {}) => {
 
       const callerName =
         req.user?.username || req.user?.fullname || "Anonymous user";
+      const inviteToken = signRoomInviteToken({ roomId, role: "listener" });
       const joinUrl = `${getFrontendBaseUrl()}/room/${encodeURIComponent(
         roomId
-      )}?name=Listener`;
+      )}?name=Listener&invite=${encodeURIComponent(inviteToken)}`;
 
       const result = await sendCallInvite({
         roomId,
@@ -490,7 +559,186 @@ export const createApp = ({ sendCallInvite = sendTelegramCallInvite } = {}) => {
       return res.status(200).json({
         notified: true,
         recipients: result.sentCount,
+        joinUrl,
       });
+    })
+  );
+
+  // Submit anonymous or authenticated feedback
+  app.post(
+    "/api/feedback",
+    attachOptionalUser,
+    feedbackLimiter,
+    asyncHandler(async (req, res) => {
+      const body = isPlainObject(req.body) ? req.body : {};
+      const { rating, experience, feeling, likedMost, thoughts, roomId, listenerId } =
+        body;
+
+      if (
+        typeof rating !== "number" ||
+        !Number.isInteger(rating) ||
+        rating < 1 ||
+        rating > 5
+      ) {
+        return res
+          .status(400)
+          .json({ error: "Please select a rating between 1 and 5." });
+      }
+
+      let safeExperience = "";
+      if (experience !== undefined && experience !== null && experience !== "") {
+        if (
+          typeof experience !== "string" ||
+          !FEEDBACK_EXPERIENCES.includes(experience)
+        ) {
+          return res.status(400).json({ error: "Invalid experience value." });
+        }
+        safeExperience = experience;
+      }
+
+      let safeFeeling = "";
+      if (feeling !== undefined && feeling !== null && feeling !== "") {
+        if (typeof feeling !== "string" || !FEEDBACK_FEELINGS.includes(feeling)) {
+          return res.status(400).json({ error: "Invalid feeling value." });
+        }
+        safeFeeling = feeling;
+      }
+
+      let safeLikedMost = [];
+      if (likedMost !== undefined && likedMost !== null) {
+        if (
+          !Array.isArray(likedMost) ||
+          likedMost.length > 10 ||
+          !likedMost.every(
+            (item) => typeof item === "string" && item.trim().length > 0 && item.length <= 60
+          )
+        ) {
+          return res
+            .status(400)
+            .json({ error: "Invalid likedMost selections." });
+        }
+        safeLikedMost = [...new Set(likedMost.map((item) => item.trim()))];
+      }
+
+      let safeThoughts = "";
+      if (thoughts !== undefined && thoughts !== null) {
+        if (typeof thoughts !== "string" || thoughts.trim().length > 1000) {
+          return res
+            .status(400)
+            .json({ error: "Feedback thoughts must be at most 1000 characters." });
+        }
+        safeThoughts = thoughts.trim();
+      }
+
+      let safeRoomId;
+      if (roomId !== undefined && roomId !== null && roomId !== "") {
+        if (typeof roomId !== "string" || !ROOM_ID_PATTERN.test(roomId.trim())) {
+          return res.status(400).json({ error: "Invalid roomId." });
+        }
+        safeRoomId = roomId.trim();
+      }
+
+      let safeListenerId;
+      if (listenerId !== undefined && listenerId !== null && listenerId !== "") {
+        if (
+          typeof listenerId !== "string" ||
+          !mongoose.Types.ObjectId.isValid(listenerId)
+        ) {
+          return res.status(400).json({ error: "Invalid listenerId." });
+        }
+        safeListenerId = listenerId;
+      }
+
+      const userId =
+        req.user?.sub && mongoose.Types.ObjectId.isValid(req.user.sub)
+          ? req.user.sub
+          : undefined;
+
+      try {
+        const feedback = new Feedback({
+          rating,
+          experience: safeExperience,
+          feeling: safeFeeling,
+          likedMost: safeLikedMost,
+          thoughts: safeThoughts,
+          roomId: safeRoomId,
+          listenerId: safeListenerId,
+          userId,
+        });
+        const saved = await feedback.save();
+        return res.status(201).json({
+          message: "Thank you for your feedback",
+          feedbackId: saved._id,
+        });
+      } catch (err) {
+        return handleMongooseError(err, res, "Feedback could not be saved");
+      }
+    })
+  );
+
+  // Submit a safety report
+  app.post(
+    "/api/reports",
+    attachOptionalUser,
+    reportLimiter,
+    asyncHandler(async (req, res) => {
+      const body = isPlainObject(req.body) ? req.body : {};
+      const { reason, details, roomId, listenerId } = body;
+
+      if (typeof reason !== "string" || !REPORT_REASONS.includes(reason)) {
+        return res
+          .status(400)
+          .json({ error: "Please select a valid report reason." });
+      }
+
+      let safeDetails = "";
+      if (details !== undefined && details !== null) {
+        if (typeof details !== "string" || details.trim().length > 1000) {
+          return res
+            .status(400)
+            .json({ error: "Report details must be at most 1000 characters." });
+        }
+        safeDetails = details.trim();
+      }
+
+      let safeRoomId;
+      if (roomId !== undefined && roomId !== null && roomId !== "") {
+        if (typeof roomId !== "string" || !ROOM_ID_PATTERN.test(roomId.trim())) {
+          return res.status(400).json({ error: "Invalid roomId." });
+        }
+        safeRoomId = roomId.trim();
+      }
+
+      let safeListenerId;
+      if (listenerId !== undefined && listenerId !== null && listenerId !== "") {
+        if (typeof listenerId !== "string" || listenerId.trim().length > 128) {
+          return res.status(400).json({ error: "Invalid listenerId." });
+        }
+        safeListenerId = listenerId.trim();
+      }
+
+      const reporterId =
+        req.user?.sub && mongoose.Types.ObjectId.isValid(req.user.sub)
+          ? req.user.sub
+          : undefined;
+
+      try {
+        const report = new Report({
+          reason,
+          details: safeDetails,
+          roomId: safeRoomId,
+          listenerId: safeListenerId,
+          reporterId,
+          status: "open",
+        });
+        const saved = await report.save();
+        return res.status(201).json({
+          message: "Report submitted safely. Our team will review it.",
+          reportId: saved._id,
+        });
+      } catch (err) {
+        return handleMongooseError(err, res, "Report could not be saved");
+      }
     })
   );
 
