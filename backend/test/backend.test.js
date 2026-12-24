@@ -15,11 +15,12 @@ import {
   validatePassword,
   corsOriginCheck,
 } from "../utils/validation.js";
+import { sendTelegramCallInvite, escapeHtml } from "../utils/telegram.js";
 
 process.env.JWT_SECRET = "test-jwt-secret-that-is-at-least-32-characters-long";
 
-const startTestServer = async () => {
-  const app = createApp();
+const startTestServer = async (appOptions) => {
+  const app = createApp(appOptions);
   const server = http.createServer(app);
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address();
@@ -553,6 +554,135 @@ describe("HTTP routes", () => {
     assert.equal(statusCode, 429);
     assert.deepEqual(payload, { error: "Slow down" });
     assert.ok(Number(headers["Retry-After"]) >= 1);
+  });
+
+  test("call-invite requires auth, validates roomId, handles unconfigured Telegram, sends & enforces cooldown", async () => {
+    const savedToken = process.env.TELEGRAM_BOT_TOKEN;
+    const savedChats = process.env.TELEGRAM_CHAT_IDS;
+    const savedFrontend = process.env.FRONTEND_URL;
+
+    try {
+      delete process.env.TELEGRAM_BOT_TOKEN;
+      delete process.env.TELEGRAM_CHAT_IDS;
+      process.env.FRONTEND_URL = "https://emomate.vercel.app";
+
+      const sentPayloads = [];
+      const { server, baseUrl } = await startTestServer({
+        sendCallInvite: async (payload) => {
+          sentPayloads.push(payload);
+          return { sentCount: 2, failedCount: 0, total: 2 };
+        },
+      });
+      servers.push(server);
+
+      // No auth
+      const unauth = await jsonFetch(`${baseUrl}/notifications/call-invite`, {
+        method: "POST",
+        body: JSON.stringify({ roomId: "room-123" }),
+      });
+      assert.equal(unauth.status, 401);
+
+      const token = signToken({ sub: "u1", username: "quietriver", role: "user" });
+      const authHeaders = { Authorization: `Bearer ${token}` };
+
+      // Invalid roomId
+      const badRoom = await jsonFetch(`${baseUrl}/notifications/call-invite`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ roomId: "../bad room!" }),
+      });
+      assert.equal(badRoom.status, 400);
+
+      // Unconfigured Telegram
+      const unconfigured = await jsonFetch(`${baseUrl}/notifications/call-invite`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ roomId: "room-123" }),
+      });
+      assert.equal(unconfigured.status, 503);
+
+      // Configured Telegram sends with server-trusted FRONTEND_URL & JWT username
+      process.env.TELEGRAM_BOT_TOKEN = "123456:fake-token";
+      process.env.TELEGRAM_CHAT_IDS = "111111,-222222";
+
+      const ok = await jsonFetch(`${baseUrl}/notifications/call-invite`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ roomId: "room-123", name: "SpoofedName" }),
+      });
+      assert.equal(ok.status, 200);
+      assert.deepEqual(ok.body, { notified: true, recipients: 2 });
+      assert.equal(sentPayloads.length, 1);
+      assert.equal(sentPayloads[0].callerName, "quietriver");
+      assert.equal(
+        sentPayloads[0].joinUrl,
+        "https://emomate.vercel.app/room/room-123?name=Listener"
+      );
+
+      // Cooldown blocks repeat alert for same room
+      const cooled = await jsonFetch(`${baseUrl}/notifications/call-invite`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ roomId: "room-123" }),
+      });
+      assert.equal(cooled.status, 429);
+      assert.ok(cooled.headers.get("Retry-After"));
+    } finally {
+      if (savedToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+      else process.env.TELEGRAM_BOT_TOKEN = savedToken;
+      if (savedChats === undefined) delete process.env.TELEGRAM_CHAT_IDS;
+      else process.env.TELEGRAM_CHAT_IDS = savedChats;
+      if (savedFrontend === undefined) delete process.env.FRONTEND_URL;
+      else process.env.FRONTEND_URL = savedFrontend;
+    }
+  });
+});
+
+describe("Telegram utility", () => {
+  test("escapes HTML, sends inline button for public HTTPS, omits for localhost", async () => {
+    const savedToken = process.env.TELEGRAM_BOT_TOKEN;
+    const savedChats = process.env.TELEGRAM_CHAT_IDS;
+
+    try {
+      process.env.TELEGRAM_BOT_TOKEN = "123456:fake-token";
+      process.env.TELEGRAM_CHAT_IDS = "111, invalid, -222, 111";
+
+      const requests = [];
+      const fakeFetch = async (url, init) => {
+        requests.push({ url, body: JSON.parse(init.body) });
+        return {
+          ok: true,
+          json: async () => ({ ok: true }),
+        };
+      };
+
+      assert.equal(escapeHtml("<b>&\"'</b>"), "&lt;b&gt;&amp;&quot;&#39;&lt;/b&gt;");
+
+      const prodRes = await sendTelegramCallInvite({
+        roomId: "room-abc",
+        callerName: "<script>hi</script>",
+        joinUrl: "https://emomate.vercel.app/room/room-abc?name=Listener",
+        fetchImpl: fakeFetch,
+      });
+      assert.deepEqual(prodRes, { sentCount: 2, failedCount: 0, total: 2 });
+      assert.equal(requests.length, 2);
+      assert.equal(requests[0].body.text.includes("<script>"), false);
+      assert.ok(requests[0].body.reply_markup?.inline_keyboard?.[0]?.[0]?.url);
+
+      requests.length = 0;
+      await sendTelegramCallInvite({
+        roomId: "room-local",
+        callerName: "quietriver",
+        joinUrl: "http://localhost:5173/room/room-local?name=Listener",
+        fetchImpl: fakeFetch,
+      });
+      assert.equal(requests[0].body.reply_markup, undefined);
+    } finally {
+      if (savedToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+      else process.env.TELEGRAM_BOT_TOKEN = savedToken;
+      if (savedChats === undefined) delete process.env.TELEGRAM_CHAT_IDS;
+      else process.env.TELEGRAM_CHAT_IDS = savedChats;
+    }
   });
 });
 

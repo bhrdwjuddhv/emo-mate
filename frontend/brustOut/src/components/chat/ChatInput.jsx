@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Send } from "lucide-react";
 
 export default function ChatInput({ value, onChange, onSend }) {
   const [internalText, setInternalText] = useState("");
@@ -22,8 +23,8 @@ export default function ChatInput({ value, onChange, onSend }) {
   };
 
   return (
-    <div className="p-4 border-t border-gray-700 bg-[#020517]">
-      <div className="flex gap-2">
+    <div className="border-t border-[#5048e5]/20 bg-[#0f1729] px-4 py-3">
+      <div className="mx-auto flex max-w-4xl items-center gap-2">
         <input
           value={text}
           onChange={handleChange}
@@ -33,16 +34,18 @@ export default function ChatInput({ value, onChange, onSend }) {
               handleSend();
             }
           }}
-          placeholder="Type your message..."
-          className="flex-1 px-4 py-2 rounded-lg bg-[#1f2933] text-white outline-none"
+          placeholder="Type your message…"
+          className="flex-1 h-11 px-4 rounded-xl bg-[#020517] border border-[#5048e5]/30 text-sm text-white placeholder:text-[#91c3fd]/45 focus:outline-none focus:border-[#91c3fd] focus:ring-2 focus:ring-[#5048e5]/30"
         />
         <button
           type="button"
           onClick={handleSend}
           disabled={!text.trim()}
-          className="px-4 py-2 rounded-lg bg-primary text-white disabled:opacity-50 disabled:cursor-not-allowed"
+          aria-label="Send message"
+          className="emomate-primary-btn h-11 px-4 rounded-xl flex items-center gap-1.5 text-sm font-medium disabled:opacity-45 disabled:cursor-not-allowed"
         >
-          Send
+          <Send className="h-4 w-4" />
+          <span className="hidden sm:inline">Send</span>
         </button>
       </div>
     </div>

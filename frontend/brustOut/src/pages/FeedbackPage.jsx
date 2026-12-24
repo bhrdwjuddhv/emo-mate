@@ -1,4 +1,7 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
+import { Star } from "lucide-react";
+import { api, buildApiUrl, getApiErrorMessage } from "../lib/api";
 
 export default function FeedbackPage() {
   const [rating, setRating] = useState(0);
@@ -6,177 +9,226 @@ export default function FeedbackPage() {
   const [feeling, setFeeling] = useState("");
   const [likedMost, setLikedMost] = useState([]);
   const [thoughts, setThoughts] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [error, setError] = useState("");
 
   const handleLikedMostToggle = (option) => {
     setLikedMost((prev) =>
-        prev.includes(option)
-            ? prev.filter((item) => item !== option)
-            : [...prev, option]
+      prev.includes(option)
+        ? prev.filter((item) => item !== option)
+        : [...prev, option]
     );
   };
 
-  const handleSubmit = async () => {
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (submitting || submitted) return;
+
+    setError("");
+    setSubmitting(true);
+
     const payload = {
       rating,
       experience,
       feeling,
       likedMost,
-      thoughts,
+      thoughts: thoughts.trim(),
       createdAt: new Date().toISOString(),
     };
 
     try {
-      await fetch("/api/feedback", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-
+      const url = buildApiUrl("/api/feedback");
+      await api.post(url, payload);
       setSubmitted(true);
-      setTimeout(() => window.location.reload(), 1000);
     } catch (err) {
-      console.error("Feedback submit failed", err);
+      if (err?.response?.status === 404) {
+        setError(
+          "Feedback submission is not connected on the backend yet. Please try again later."
+        );
+      } else {
+        setError(
+          getApiErrorMessage(err, "Unable to submit feedback right now.")
+        );
+      }
+    } finally {
+      setSubmitting(false);
     }
   };
 
   return (
-      <div className="min-h-screen bg-[#020517] text-white px-4 py-8 sm:py-12">
-        <div className="max-w-2xl mx-auto">
-          {/* Header */}
-          <div className="text-center mb-6 sm:mb-8">
-            <h1 className="text-2xl sm:text-3xl font-semibold mb-2 sm:mb-3">
-              Your experience matters to us
-            </h1>
-            <p className="text-gray-400 text-sm sm:text-base">
-              Thank you for taking a moment to share your thoughts.
-            </p>
-          </div>
+    <div className="min-h-screen bg-[#020517] text-white px-4 py-10 sm:py-14">
+      <div className="max-w-2xl mx-auto">
+        <div className="text-center mb-8">
+          <h1 className="text-2xl sm:text-3xl font-bold text-[#91c3fd] mb-2">
+            Your experience matters to us
+          </h1>
+          <p className="text-white/65 text-sm sm:text-base">
+            Thank you for taking a moment to share your thoughts.
+          </p>
+        </div>
 
-          {/* Card */}
-          <div className="bg-[#0b0f2a] rounded-2xl p-5 sm:p-8 shadow-xl border border-[#1c1c1c]">
-
-            {/* Rating */}
-            <div className="mb-6 sm:mb-8">
-              <p className="mb-3 text-sm text-gray-300">Rate your session</p>
-              <div className="flex flex-wrap gap-2 lg:justify-center justify-start">
-                {[1, 2, 3, 4, 5].map((star) => (
-                    <button
-                        key={star}
-                        onClick={() => setRating(star)}
-                        type="button"
-                        className="p-1"
-                    >
-                      <svg
-                          className={`w-8 h-8 sm:w-9 sm:h-9 ${
-                              star <= rating ? "fill-[#97ce23]" : "fill-gray-600"
-                          }`}
-                          viewBox="0 0 24 24"
-                      >
-                        <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
-                      </svg>
-                    </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Experience */}
-            <div className="mb-6 sm:mb-8">
-              <p className="mb-3 text-sm text-gray-300">
-                Overall experience on EmoMate
+        <form
+          onSubmit={handleSubmit}
+          className="bg-[#0f1729] rounded-2xl p-6 sm:p-8 shadow-xl border border-[#5048e5]/20"
+        >
+          {submitted ? (
+            <div className="py-10 text-center space-y-4">
+              <p className="text-xl font-semibold text-[#91c3fd]">
+                Thank you for sharing your feedback
               </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {["Excellent", "Good", "Average", "Not so good"].map((opt) => (
+              <p className="text-sm text-white/70">
+                Your reflection helps us keep EmoMate safe and supportive.
+              </p>
+              <Link
+                to="/user-home"
+                className="emomate-primary-btn inline-block px-6 py-2.5 rounded-xl text-sm font-semibold text-white"
+              >
+                Back to Dashboard
+              </Link>
+            </div>
+          ) : (
+            <>
+              {/* Rating */}
+              <div className="mb-7">
+                <p className="mb-3 text-sm text-[#91c3fd]/85 font-medium">
+                  Rate your session
+                </p>
+                <div className="flex flex-wrap gap-2 justify-start sm:justify-center">
+                  {[1, 2, 3, 4, 5].map((star) => (
                     <button
-                        key={opt}
-                        onClick={() => setExperience(opt)}
-                        className={`px-4 py-3 rounded-lg border text-sm sm:text-base ${
-                            experience === opt
-                                ? "bg-[#97ce2320] border-[#97ce23] text-[#97ce23]"
-                                : "border-gray-700 hover:border-gray-500"
+                      key={star}
+                      onClick={() => setRating(star)}
+                      type="button"
+                      aria-label={`Rate ${star} out of 5`}
+                      className="p-1.5 rounded-lg hover:bg-[#5048e5]/15 transition"
+                    >
+                      <Star
+                        className={`w-8 h-8 transition ${
+                          star <= rating
+                            ? "fill-[#91c3fd] text-[#91c3fd]"
+                            : "text-slate-600"
                         }`}
+                      />
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Experience */}
+              <div className="mb-7">
+                <p className="mb-3 text-sm text-[#91c3fd]/85 font-medium">
+                  Overall experience on EmoMate
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {["Excellent", "Good", "Average", "Not so good"].map((opt) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() => setExperience(opt)}
+                      className={`px-4 py-3 rounded-xl border text-sm sm:text-base transition ${
+                        experience === opt
+                          ? "bg-[#5048e5]/25 border-[#5048e5] text-[#91c3fd]"
+                          : "bg-[#020517] border-white/10 text-white/80 hover:border-[#5048e5]/50"
+                      }`}
                     >
                       {opt}
                     </button>
-                ))}
+                  ))}
+                </div>
               </div>
-            </div>
 
-            {/* Feeling */}
-            <div className="mb-6 sm:mb-8">
-              <p className="mb-3 text-sm text-gray-300">
-                Did you feel better after the session?
-              </p>
-              <div className="flex flex-col gap-3">
-                {["Yes, much better", "A little better", "No change"].map(
+              {/* Feeling */}
+              <div className="mb-7">
+                <p className="mb-3 text-sm text-[#91c3fd]/85 font-medium">
+                  Did you feel better after the session?
+                </p>
+                <div className="flex flex-col gap-3">
+                  {["Yes, much better", "A little better", "No change"].map(
                     (opt) => (
-                        <button
-                            key={opt}
-                            onClick={() => setFeeling(opt)}
-                            className={`px-4 py-3 rounded-lg border text-left text-sm sm:text-base ${
-                                feeling === opt
-                                    ? "bg-[#97ce2320] border-[#97ce23] text-[#97ce23]"
-                                    : "border-gray-700 hover:border-gray-500"
-                            }`}
-                        >
-                          {opt}
-                        </button>
-                    )
-                )}
-              </div>
-            </div>
-
-            {/* Liked most */}
-            <div className="mb-6 sm:mb-8">
-              <p className="mb-3 text-sm text-gray-300">
-                What did you like about the listener?
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {[
-                  "Good listener",
-                  "Very understanding",
-                  "Helpful advice",
-                  "Made me feel comfortable",
-                ].map((opt) => (
-                    <button
+                      <button
                         key={opt}
-                        onClick={() => handleLikedMostToggle(opt)}
-                        className={`px-4 py-3 rounded-lg border text-left text-sm sm:text-base ${
-                            likedMost.includes(opt)
-                                ? "bg-[#97ce2320] border-[#97ce23] text-[#97ce23]"
-                                : "border-gray-700 hover:border-gray-500"
+                        type="button"
+                        onClick={() => setFeeling(opt)}
+                        className={`px-4 py-3 rounded-xl border text-left text-sm sm:text-base transition ${
+                          feeling === opt
+                            ? "bg-[#5048e5]/25 border-[#5048e5] text-[#91c3fd]"
+                            : "bg-[#020517] border-white/10 text-white/80 hover:border-[#5048e5]/50"
                         }`}
+                      >
+                        {opt}
+                      </button>
+                    )
+                  )}
+                </div>
+              </div>
+
+              {/* Liked most */}
+              <div className="mb-7">
+                <p className="mb-3 text-sm text-[#91c3fd]/85 font-medium">
+                  What did you like about the listener?
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {[
+                    "Good listener",
+                    "Very understanding",
+                    "Helpful perspective",
+                    "Made me feel comfortable",
+                  ].map((opt) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() => handleLikedMostToggle(opt)}
+                      className={`px-4 py-3 rounded-xl border text-left text-sm sm:text-base transition ${
+                        likedMost.includes(opt)
+                          ? "bg-[#5048e5]/25 border-[#5048e5] text-[#91c3fd]"
+                          : "bg-[#020517] border-white/10 text-white/80 hover:border-[#5048e5]/50"
+                      }`}
                     >
                       {opt}
                     </button>
-                ))}
+                  ))}
+                </div>
               </div>
-            </div>
 
-            {/* Thoughts */}
-            <div className="mb-6 sm:mb-8">
-              <p className="mb-3 text-sm text-gray-300">
-                Anything else you'd like to share?
-              </p>
-              <textarea
+              {/* Thoughts */}
+              <div className="mb-6">
+                <label
+                  htmlFor="feedback-thoughts"
+                  className="mb-3 block text-sm text-[#91c3fd]/85 font-medium"
+                >
+                  Anything else you&apos;d like to share?
+                </label>
+                <textarea
+                  id="feedback-thoughts"
                   value={thoughts}
                   onChange={(e) => setThoughts(e.target.value)}
                   rows={4}
-                  placeholder="Your thoughts are safe here..."
-                  className="w-full bg-transparent border border-gray-700 rounded-lg px-4 py-3 text-sm sm:text-base focus:border-[#97ce23] outline-none"
-              />
-            </div>
+                  placeholder="Your thoughts are safe here…"
+                  className="w-full bg-[#020517] border border-[#5048e5]/30 rounded-xl px-4 py-3 text-sm sm:text-base text-white placeholder:text-[#91c3fd]/40 focus:border-[#91c3fd] focus:ring-2 focus:ring-[#5048e5]/30 outline-none"
+                />
+              </div>
 
-            {/* Submit */}
-            <button
-                onClick={handleSubmit}
-                disabled={submitted}
-                className="w-full py-3 sm:py-4 rounded-lg bg-[#97ce23] text-black font-semibold text-sm sm:text-base hover:opacity-90 transition"
-            >
-              {submitted ? "Thank you 💚" : "Submit Feedback"}
-            </button>
-          </div>
-        </div>
+              {error && (
+                <p
+                  role="alert"
+                  className="mb-4 rounded-lg border border-yellow-500/40 bg-yellow-500/10 px-3 py-2 text-xs text-yellow-200"
+                >
+                  {error}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={submitting}
+                className="emomate-primary-btn w-full py-3.5 rounded-xl font-semibold text-sm sm:text-base"
+              >
+                {submitting ? "Submitting…" : "Submit Feedback"}
+              </button>
+            </>
+          )}
+        </form>
       </div>
+    </div>
   );
 }

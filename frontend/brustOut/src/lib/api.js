@@ -133,4 +133,9 @@ export const getApiErrorMessage = (err, fallback) => {
   return fallback;
 };
 
+export const getAuthHeaders = () => {
+  const token = getStoredToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+};
+
 export const getSocketUrl = () => getApiBaseUrl() || "http://localhost:5000";

@@ -63,7 +63,7 @@ export default function ListenerProfile() {
                   <h1 className="text-3xl lg:self-start font-bold text-white">
                     {listenerData.name}
                   </h1>
-                  <Badge className="flex gap-1 w-33 self-center lg:self-start lg:w-40 h-auto bg-[#5048e5] text-white">
+                  <Badge className="flex w-fit items-center gap-1 self-center md:self-start bg-[#5048e5] text-white px-3 py-1">
                     <CheckCircle2 className="h-4 w-4" />
                     {listenerData.role}
                   </Badge>

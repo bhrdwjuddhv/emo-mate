@@ -13,79 +13,37 @@
 
   color-scheme: dark;
   color: #ffffff;
-  background-color: var(--color-background);
+  background-color: #020517;
 
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  --color-background: #020517;
-  --color-primary: #0f1729;
-  --color-secondary: #5048e5;
-  --color-accent: #91c3fd;
+
+  --emomate-bg: #020517;
+  --emomate-surface: #0f1729;
+  --emomate-brand: #5048e5;
+  --emomate-accent: #91c3fd;
+
   --radius: 0.625rem;
-}
-
-body {
-  margin: 0;
-  min-width: 320px;
-  min-height: 100vh;
-  background-color: var(--color-background);
-}
-
-/* =====================
-   Links
-===================== */
-a {
-  font-weight: 500;
-  color: var(--color-accent);
-  text-decoration: inherit;
-}
-a:hover {
-  color: #ffffff;
-}
-
-/* =====================
-   Headings
-===================== */
-h1 {
-  font-size: 3.2em;
-  line-height: 1.1;
-}
-
-/* =====================
-   Buttons (base)
-===================== */
-button {
-  border-radius: 8px;
-  border: 1px solid transparent;
-  padding: 0.6em 1.2em;
-  font-size: 1em;
-  font-weight: 500;
-  font-family: inherit;
-  background-color: var(--color-primary);
-  color: #ffffff;
-  cursor: pointer;
-  transition: background-color 0.25s, border-color 0.25s;
-}
-
-button:focus,
-button:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
-
-.emomate-primary-btn {
-  background-color: #3e36de !important;
-}
-
-.emomate-primary-btn:hover {
-  background-color: #4338ca !important;
-}
-
-.emomate-primary-btn:disabled {
-  background-color: rgba(62, 54, 222, 0.4) !important;
-  cursor: not-allowed;
+  --background: #020517;
+  --foreground: #f8fafc;
+  --card: #0f1729;
+  --card-foreground: #f8fafc;
+  --popover: #0f1729;
+  --popover-foreground: #f8fafc;
+  --primary: #5048e5;
+  --primary-foreground: #ffffff;
+  --secondary: #1e293b;
+  --secondary-foreground: #f8fafc;
+  --muted: #1e293b;
+  --muted-foreground: #94a3b8;
+  --accent: #1e293b;
+  --accent-foreground: #91c3fd;
+  --destructive: #ef4444;
+  --border: rgba(145, 195, 253, 0.16);
+  --input: rgba(145, 195, 253, 0.22);
+  --ring: #5048e5;
 }
 
 @theme inline {
@@ -130,44 +88,82 @@ button:focus-visible {
 }
 
 .dark {
-  --background: oklch(0.129 0.042 264.695);
-  --foreground: oklch(0.984 0.003 247.858);
-  --card: oklch(0.208 0.042 265.755);
-  --card-foreground: oklch(0.984 0.003 247.858);
-  --popover: oklch(0.208 0.042 265.755);
-  --popover-foreground: oklch(0.984 0.003 247.858);
-  --primary: oklch(0.929 0.013 255.508);
-  --primary-foreground: oklch(0.208 0.042 265.755);
-  --secondary: oklch(0.279 0.041 260.031);
-  --secondary-foreground: oklch(0.984 0.003 247.858);
-  --muted: oklch(0.279 0.041 260.031);
-  --muted-foreground: oklch(0.704 0.04 256.788);
-  --accent: oklch(0.279 0.041 260.031);
-  --accent-foreground: oklch(0.984 0.003 247.858);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.551 0.027 264.364);
+  --background: #020517;
+  --foreground: #f8fafc;
+  --card: #0f1729;
+  --card-foreground: #f8fafc;
+  --popover: #0f1729;
+  --popover-foreground: #f8fafc;
+  --primary: #5048e5;
+  --primary-foreground: #ffffff;
+  --secondary: #1e293b;
+  --secondary-foreground: #f8fafc;
+  --muted: #1e293b;
+  --muted-foreground: #94a3b8;
+  --accent: #1e293b;
+  --accent-foreground: #91c3fd;
+  --destructive: #ef4444;
+  --border: rgba(145, 195, 253, 0.16);
+  --input: rgba(145, 195, 253, 0.22);
+  --ring: #5048e5;
   --chart-1: oklch(0.488 0.243 264.376);
   --chart-2: oklch(0.696 0.17 162.48);
   --chart-3: oklch(0.769 0.188 70.08);
   --chart-4: oklch(0.627 0.265 303.9);
   --chart-5: oklch(0.645 0.246 16.439);
-  --sidebar: oklch(0.208 0.042 265.755);
-  --sidebar-foreground: oklch(0.984 0.003 247.858);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.984 0.003 247.858);
-  --sidebar-accent: oklch(0.279 0.041 260.031);
-  --sidebar-accent-foreground: oklch(0.984 0.003 247.858);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.551 0.027 264.364);
+  --sidebar: #0f1729;
+  --sidebar-foreground: #f8fafc;
+  --sidebar-primary: #5048e5;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #1e293b;
+  --sidebar-accent-foreground: #91c3fd;
+  --sidebar-border: rgba(145, 195, 253, 0.16);
+  --sidebar-ring: #5048e5;
 }
 
 @layer base {
   * {
     @apply border-border outline-ring/50;
   }
+
   body {
+    margin: 0;
+    min-width: 320px;
+    min-height: 100vh;
     @apply bg-background text-foreground;
   }
+
+  a {
+    color: var(--emomate-accent);
+    text-decoration: none;
+  }
+
+  a:hover {
+    color: #ffffff;
+  }
+
+  button {
+    cursor: pointer;
+    font-family: inherit;
+  }
+
+  button:focus-visible {
+    outline: 2px solid var(--emomate-accent);
+    outline-offset: 2px;
+  }
+}
+
+.emomate-primary-btn {
+  background-color: #5048e5;
+  color: #ffffff;
+  transition: background-color 0.2s ease, opacity 0.2s ease, transform 0.15s ease;
+}
+
+.emomate-primary-btn:hover:not(:disabled) {
+  background-color: #4338ca;
+}
+
+.emomate-primary-btn:disabled {
+  background-color: rgba(80, 72, 229, 0.45);
+  cursor: not-allowed;
 }

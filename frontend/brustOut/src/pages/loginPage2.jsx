@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { Eye, EyeOff, Sprout } from "lucide-react";
 import {
   api,
   buildApiUrl,
@@ -80,8 +81,8 @@ export default function Login() {
           {/* Header */}
           <div className="text-center mb-8">
             <div className="flex justify-center mb-4">
-              <div className="w-12 h-12 flex items-center justify-center rounded-xl bg-[#5048e5]/20">
-                <span className="text-xl">🌱</span>
+              <div className="w-12 h-12 flex items-center justify-center rounded-xl bg-[#5048e5]/20 text-[#91c3fd]">
+                <Sprout className="w-6 h-6" />
               </div>
             </div>
 
@@ -170,7 +171,11 @@ export default function Login() {
                 transition
               "
             >
-              {showPassword ? "🙈" : "👁️"}
+              {showPassword ? (
+                <EyeOff className="w-4 h-4" />
+              ) : (
+                <Eye className="w-4 h-4" />
+              )}
             </button>
           </div>
 
@@ -211,15 +216,16 @@ export default function Login() {
         {/* IMAGE */}
         <img
           src="/dashboard.webp"
-          alt="dashboard"
+          alt="EmoMate dashboard preview"
           className="
             hidden lg:block
             h-auto
-            w-175
-            transition-transform duration-700 ease-out
-            transform-gpu
-            rotate-x-12 rotate-y-12
-            hover:rotate-x-0 hover:rotate-y-0 hover:scale-[1.02]
+            w-160 max-w-full
+            rounded-2xl
+            border border-[#5048e5]/20
+            shadow-2xl shadow-[#5048e5]/10
+            transition-transform duration-500 ease-out
+            hover:scale-[1.02]
           "
         />
       </div>

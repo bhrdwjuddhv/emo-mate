@@ -7,8 +7,13 @@ import bcrypt from "bcrypt";
 
 import User from "../schema/User.schema.js";
 import Listener from "../schema/Listener.schema.js";
-import { signToken } from "../utils/auth.js";
+import { requireAuth, signToken } from "../utils/auth.js";
 import { createRateLimiter } from "../utils/rateLimit.js";
+import {
+  getFrontendBaseUrl,
+  isTelegramConfigured,
+  sendTelegramCallInvite,
+} from "../utils/telegram.js";
 import {
   MIN_FULLNAME_LENGTH,
   MAX_FULLNAME_LENGTH,
@@ -24,6 +29,8 @@ import {
 
 const BCRYPT_SALT_ROUNDS = 10;
 const MAX_USERNAME_GEN_ATTEMPTS = 25;
+const ROOM_ID_PATTERN = /^[a-zA-Z0-9_-]{3,128}$/;
+const DEFAULT_CALL_INVITE_COOLDOWN_MS = 3 * 60 * 1000;
 
 const USERNAME_ADJECTIVES = [
   "Silent",
@@ -87,7 +94,7 @@ export const connectDB = async () => {
   console.log("✅ MongoDB Connected");
 };
 
-export const createApp = () => {
+export const createApp = ({ sendCallInvite = sendTelegramCallInvite } = {}) => {
   const app = express();
 
   app.disable("x-powered-by");
@@ -116,6 +123,28 @@ export const createApp = () => {
     max: 20,
     message: "Too many login attempts. Please try again later.",
   });
+
+  const callInviteLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 5,
+    message: "Too many call notifications sent. Please wait before trying again.",
+  });
+
+  const parsedCooldown = Number(process.env.CALL_INVITE_COOLDOWN_MS);
+  const callInviteCooldownMs =
+    Number.isFinite(parsedCooldown) && parsedCooldown > 0
+      ? parsedCooldown
+      : DEFAULT_CALL_INVITE_COOLDOWN_MS;
+  const roomInviteTimestamps = new Map();
+  const cooldownCleanup = setInterval(() => {
+    const now = Date.now();
+    for (const [roomKey, expiresAt] of roomInviteTimestamps) {
+      if (now >= expiresAt) {
+        roomInviteTimestamps.delete(roomKey);
+      }
+    }
+  }, callInviteCooldownMs);
+  cooldownCleanup.unref();
 
   app.get("/", (req, res) => {
     res.send("EmoMate Backend is Live 🚀");
@@ -396,6 +425,71 @@ export const createApp = () => {
           email: listener.email,
           role: listener.role,
         },
+      });
+    })
+  );
+
+  // Notify listeners via Telegram when a user starts a call
+  app.post(
+    "/notifications/call-invite",
+    requireAuth,
+    callInviteLimiter,
+    asyncHandler(async (req, res) => {
+      const body = isPlainObject(req.body) ? req.body : {};
+      const rawRoomId = body.roomId;
+
+      if (typeof rawRoomId !== "string" || !ROOM_ID_PATTERN.test(rawRoomId.trim())) {
+        return res.status(400).json({
+          error:
+            "Invalid roomId. Use 3-128 letters, numbers, hyphens, or underscores.",
+        });
+      }
+
+      if (!isTelegramConfigured()) {
+        return res.status(503).json({
+          error: "Telegram notifications are not configured on the server yet.",
+          configured: false,
+        });
+      }
+
+      const roomId = rawRoomId.trim();
+      const now = Date.now();
+      const cooldownUntil = roomInviteTimestamps.get(roomId);
+      if (cooldownUntil && now < cooldownUntil) {
+        const retryAfterSeconds = Math.max(
+          1,
+          Math.ceil((cooldownUntil - now) / 1000)
+        );
+        res.set("Retry-After", String(retryAfterSeconds));
+        return res.status(429).json({
+          error: "Listeners were already notified recently for this room.",
+          retryAfterSeconds,
+        });
+      }
+
+      const callerName =
+        req.user?.username || req.user?.fullname || "Anonymous user";
+      const joinUrl = `${getFrontendBaseUrl()}/room/${encodeURIComponent(
+        roomId
+      )}?name=Listener`;
+
+      const result = await sendCallInvite({
+        roomId,
+        callerName,
+        joinUrl,
+      });
+
+      if (!result || result.sentCount === 0) {
+        return res.status(502).json({
+          error: "Unable to deliver Telegram notification right now.",
+        });
+      }
+
+      roomInviteTimestamps.set(roomId, now + callInviteCooldownMs);
+
+      return res.status(200).json({
+        notified: true,
+        recipients: result.sentCount,
       });
     })
   );

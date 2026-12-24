@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import axios from "axios";
+import { Eye, EyeOff, RefreshCw, Sprout } from "lucide-react";
 import {
   api,
   buildApiUrl,
@@ -213,8 +214,8 @@ export default function SignUpPage() {
         <div className="bg-[#0c1324] rounded-2xl px-7 py-8 border border-[#5048e5]/15 shadow-xl">
           {/* Icon */}
           <div className="flex justify-center mb-4">
-            <div className="w-12 h-12 flex items-center justify-center rounded-xl bg-[#5048e5]/20">
-              <span className="text-5xl">🌱</span>
+            <div className="w-12 h-12 flex items-center justify-center rounded-xl bg-[#5048e5]/20 text-[#91c3fd]">
+              <Sprout className="w-6 h-6" />
             </div>
           </div>
 
@@ -278,9 +279,9 @@ export default function SignUpPage() {
                   text-white
                 "
               >
-                <span className={generating ? "inline-block animate-spin" : ""}>
-                  🔄
-                </span>
+                <RefreshCw
+                  className={`w-4 h-4 ${generating ? "animate-spin" : ""}`}
+                />
               </button>
             </div>
 
@@ -352,7 +353,11 @@ export default function SignUpPage() {
                 "
                 aria-label={showPassword ? "Hide password" : "Show password"}
               >
-                {showPassword ? "🙈" : "👁️"}
+                {showPassword ? (
+                  <EyeOff className="w-4 h-4" />
+                ) : (
+                  <Eye className="w-4 h-4" />
+                )}
               </button>
             </div>
 

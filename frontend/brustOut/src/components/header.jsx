@@ -78,7 +78,8 @@ export default function Header() {
             <li>
               <Link
                 to="/premium"
-                className="px-4 py-1.5 rounded-full bg-[#5048e5] font-semibold hover:bg-[#3f3ad9]"
+                onClick={closeMobileJoin}
+                className="mt-1 px-4 py-2 rounded-lg bg-[#5048e5] text-white font-semibold hover:bg-[#4338ca]"
               >
                 Get Premium
               </Link>
