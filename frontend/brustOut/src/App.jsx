@@ -19,6 +19,7 @@ import PrivacyPage from "./pages/PrivacyPage.jsx";
 import TermsAndConditions from "./pages/TermsAndConditions.jsx";
 import Room from "./socket/Room.jsx";
 import ChatPage from "./pages/ChatPage.jsx";
+import Error404 from "./pages/error404.jsx";
 
 function Home() {
   return <HeroPage />;
@@ -40,6 +41,7 @@ export default function App() {
         <Route path="/user-home" element={<UserHomePage />} />
         {/* <Route path="/room/:roomId" element={<Room />} /> */}
         <Route path="/room/:roomId" element={<ChatPage />} />
+        <Route path="*" element={<Error404 />} />
 
       </Route>
 

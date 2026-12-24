@@ -1,49 +1,72 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import axios from "axios";
+import {
+  api,
+  buildApiUrl,
+  getApiErrorMessage,
+  setAuthSession,
+} from "../lib/api";
 
 export default function Login() {
   const navigate = useNavigate();
-  const API = import.meta.env.VITE_API_URL;
 
   const [formData, setFormData] = useState({
     username: "",
     password: "",
   });
-
   const [showPassword, setShowPassword] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
 
-  const handleLogin = async () => {
-    if (!formData.username || !formData.password) {
-      alert("All fields are required");
+  const handleLogin = async (e) => {
+    e.preventDefault();
+    if (submitting) return;
+
+    const username = formData.username.trim();
+    const password = formData.password;
+
+    if (!username || !password) {
+      setError("All fields are required");
       return;
     }
 
+    setError("");
+    setSubmitting(true);
+
     try {
-      const res = await axios.post(`${API}/user/login`, {
-        username: formData.username,
-        password: formData.password,
+      const url = buildApiUrl("/user/login");
+      const res = await api.post(url, {
+        username,
+        password,
       });
 
-      //STORE USER (same key used everywhere)
-      localStorage.setItem("emomate_user", res.data.username);
+      const loggedInUsername = res?.data?.username;
+      if (typeof loggedInUsername !== "string" || !loggedInUsername.trim()) {
+        throw new Error(
+          "Unexpected server response during login. Check VITE_API_URL."
+        );
+      }
 
-      //NOTIFY HEADER TO UPDATE UI
-      window.dispatchEvent(new Event("auth-change"));
+      setAuthSession({
+        username: loggedInUsername.trim(),
+        token: res?.data?.token,
+      });
 
-      // REDIRECT TO USER DASHBOARD
       navigate("/user-home");
     } catch (err) {
-      alert(err.response?.data?.error || "Login failed");
+      setError(getApiErrorMessage(err, "Login failed. Please try again."));
+    } finally {
+      setSubmitting(false);
     }
   };
 
   return (
     <div className="min-h-screen bg-[#020517] flex items-center justify-center px-4">
       <div className="flex flex-col lg:flex-row items-center gap-24 w-full max-w-6xl">
-
         {/* LOGIN CARD */}
-        <div
+        <form
+          onSubmit={handleLogin}
+          noValidate
           className="
             bg-[#0f1729]
             text-white
@@ -62,24 +85,29 @@ export default function Login() {
               </div>
             </div>
 
-            <h2 className="text-xl font-semibold text-white">
-              Welcome back
-            </h2>
+            <h2 className="text-xl font-semibold text-white">Welcome back</h2>
             <p className="text-sm text-[#91c3fd]/70 mt-1">
               Enter using your anonymous name
             </p>
           </div>
 
           {/* USERNAME */}
-          <label className="block mb-2 text-sm text-[#91c3fd]/80">
+          <label
+            htmlFor="login-username"
+            className="block mb-2 text-sm text-[#91c3fd]/80"
+          >
             Anonymous name
           </label>
           <input
+            id="login-username"
+            name="username"
             type="text"
+            autoComplete="username"
             value={formData.username}
-            onChange={(e) =>
-              setFormData({ ...formData, username: e.target.value })
-            }
+            onChange={(e) => {
+              setError("");
+              setFormData((prev) => ({ ...prev, username: e.target.value }));
+            }}
             placeholder="e.g. SilentMoon421"
             className="
               w-full mb-6
@@ -95,17 +123,24 @@ export default function Login() {
           />
 
           {/* PASSWORD */}
-          <label className="block mb-2 text-sm text-[#91c3fd]/80">
+          <label
+            htmlFor="login-password"
+            className="block mb-2 text-sm text-[#91c3fd]/80"
+          >
             Password
           </label>
 
-          <div className="relative mb-8">
+          <div className="relative mb-6">
             <input
+              id="login-password"
+              name="password"
               type={showPassword ? "text" : "password"}
+              autoComplete="current-password"
               value={formData.password}
-              onChange={(e) =>
-                setFormData({ ...formData, password: e.target.value })
-              }
+              onChange={(e) => {
+                setError("");
+                setFormData((prev) => ({ ...prev, password: e.target.value }));
+              }}
               placeholder="Only you will know this"
               className="
                 w-full h-11 px-4 pr-12
@@ -122,10 +157,11 @@ export default function Login() {
             {/* Eye toggle */}
             <button
               type="button"
-              onClick={() => setShowPassword(!showPassword)}
+              onClick={() => setShowPassword((prev) => !prev)}
+              aria-label={showPassword ? "Hide password" : "Show password"}
               className="
-                absolute right-2 top-2 bottom-2
-                w-8
+                absolute right-2 top-1/2 -translate-y-1/2
+                w-8 h-8
                 flex items-center justify-center
                 rounded-lg
                 text-[#91c3fd]/60
@@ -138,19 +174,29 @@ export default function Login() {
             </button>
           </div>
 
+          {error && (
+            <p
+              role="alert"
+              className="mb-4 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300"
+            >
+              {error}
+            </p>
+          )}
+
           {/* LOGIN BUTTON */}
           <button
-            type="button"
-            onClick={handleLogin}
+            type="submit"
+            disabled={submitting}
             className="
               emomate-primary-btn
               w-full h-11
               rounded-xl
               text-white font-medium
               transition
+              disabled:opacity-50 disabled:cursor-not-allowed
             "
           >
-            Enter anonymously
+            {submitting ? "Signing in…" : "Enter anonymously"}
           </button>
 
           {/* FOOTER */}
@@ -160,7 +206,7 @@ export default function Login() {
               Create an anonymous name
             </Link>
           </p>
-        </div>
+        </form>
 
         {/* IMAGE */}
         <img

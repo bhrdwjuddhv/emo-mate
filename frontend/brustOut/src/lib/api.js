@@ -1,0 +1,136 @@
+import axios from "axios";
+
+const USER_STORAGE_KEY = "emomate_user";
+const TOKEN_STORAGE_KEY = "emomate_token";
+
+export const USERNAME_PATTERN = /^[a-zA-Z0-9_-]{3,30}$/;
+export const MIN_PASSWORD_LENGTH = 6;
+export const MAX_PASSWORD_BYTES = 72;
+
+export const getApiBaseUrl = () => {
+  const configured =
+    import.meta.env.VITE_API_URL || import.meta.env.VITE_SERVER_DOMAIN || "";
+  const cleaned = configured.trim().replace(/\/+$/, "");
+  if (cleaned) return cleaned;
+  return import.meta.env.DEV ? "http://localhost:5000" : "";
+};
+
+export const buildApiUrl = (path) => {
+  const baseUrl = getApiBaseUrl();
+  if (!baseUrl) {
+    throw new Error(
+      "Backend API URL is not configured. Set VITE_API_URL in your environment."
+    );
+  }
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  return `${baseUrl}${normalizedPath}`;
+};
+
+export const api = axios.create({
+  timeout: 15000,
+});
+
+export const getStoredUser = () => {
+  try {
+    const value = localStorage.getItem(USER_STORAGE_KEY);
+    if (!value) return null;
+    const trimmed = value.trim();
+    if (!trimmed || trimmed === "undefined" || trimmed === "null") {
+      localStorage.removeItem(USER_STORAGE_KEY);
+      return null;
+    }
+    return trimmed;
+  } catch {
+    return null;
+  }
+};
+
+export const getStoredToken = () => {
+  try {
+    const value = localStorage.getItem(TOKEN_STORAGE_KEY);
+    if (!value) return null;
+    const trimmed = value.trim();
+    if (!trimmed || trimmed === "undefined" || trimmed === "null") {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+      return null;
+    }
+    return trimmed;
+  } catch {
+    return null;
+  }
+};
+
+export const setAuthSession = ({ username, token }) => {
+  localStorage.setItem(USER_STORAGE_KEY, username);
+  if (typeof token === "string" && token.trim()) {
+    localStorage.setItem(TOKEN_STORAGE_KEY, token.trim());
+  } else {
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+  }
+  window.dispatchEvent(new Event("auth-change"));
+};
+
+export const clearAuthSession = () => {
+  localStorage.removeItem(USER_STORAGE_KEY);
+  localStorage.removeItem(TOKEN_STORAGE_KEY);
+  window.dispatchEvent(new Event("auth-change"));
+};
+
+export const validateUsernameInput = (rawUsername) => {
+  const username = typeof rawUsername === "string" ? rawUsername.trim() : "";
+  if (username.length < 3) {
+    return { valid: false, error: "Username must be at least 3 characters" };
+  }
+  if (!USERNAME_PATTERN.test(username)) {
+    return {
+      valid: false,
+      error:
+        "Username must be 3-30 characters and contain only letters, numbers, hyphens, or underscores",
+    };
+  }
+  return { valid: true, username };
+};
+
+export const validatePasswordInput = (password) => {
+  if (typeof password !== "string" || password.length < MIN_PASSWORD_LENGTH) {
+    return {
+      valid: false,
+      error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters long`,
+    };
+  }
+  const byteLength = new TextEncoder().encode(password).length;
+  if (byteLength > MAX_PASSWORD_BYTES) {
+    return {
+      valid: false,
+      error: `Password must be at most ${MAX_PASSWORD_BYTES} bytes long`,
+    };
+  }
+  return { valid: true };
+};
+
+export const getApiErrorMessage = (err, fallback) => {
+  if (err?.response?.data?.error && typeof err.response.data.error === "string") {
+    return err.response.data.error;
+  }
+  if (err?.response?.status === 429) {
+    return "Too many attempts. Please wait a moment and try again.";
+  }
+  if (err?.code === "ECONNABORTED") {
+    return "Request timed out. Please try again.";
+  }
+  if (!err?.response && err?.message?.includes("VITE_API_URL")) {
+    return err.message;
+  }
+  if (!err?.response && axios.isAxiosError(err)) {
+    return "Cannot reach the server. Check that the backend is running and VITE_API_URL is correct.";
+  }
+  if (
+    typeof err?.response?.data === "string" &&
+    err.response.data.trimStart().startsWith("<")
+  ) {
+    return "Received HTML instead of API JSON. Check that VITE_API_URL points to your backend server.";
+  }
+  return fallback;
+};
+
+export const getSocketUrl = () => getApiBaseUrl() || "http://localhost:5000";

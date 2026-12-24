@@ -1,25 +1,19 @@
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
+import { clearAuthSession, getStoredUser } from "../lib/api";
+import socket from "../socket/socket.jsx";
 
 export default function Header() {
-  const [user, setUser] = useState(null);
+  const navigate = useNavigate();
+  const [user, setUser] = useState(() => getStoredUser());
 
   const mobileJoinRef = useRef(null);
   const desktopJoinRef = useRef(null);
 
-  // Read user on mount
-  useEffect(() => {
-    const storedUser = localStorage.getItem("emomate_user");
-    if (storedUser) {
-      setUser(storedUser);
-    }
-  }, []);
-
   // Sync user when localStorage changes (signup/login/logout)
   useEffect(() => {
     const syncUser = () => {
-      const storedUser = localStorage.getItem("emomate_user");
-      setUser(storedUser);
+      setUser(getStoredUser());
     };
 
     window.addEventListener("storage", syncUser);
@@ -44,9 +38,11 @@ export default function Header() {
   };
 
   const logout = () => {
-    localStorage.removeItem("emomate_user");
-    window.dispatchEvent(new Event("auth-change"));
-    window.location.href = "/";
+    if (socket.connected) {
+      socket.disconnect();
+    }
+    clearAuthSession();
+    navigate("/");
   };
 
   return (

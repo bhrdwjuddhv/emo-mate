@@ -1,7 +1,7 @@
 import { listener, user } from "../../data/dummyChat";
 
-export default function MessageBubble({ message }) {
-  const isUser = message.sender === "user";
+export default function MessageBubble({ message, isOwn }) {
+  const isUser = isOwn !== undefined ? isOwn : message.sender === "user";
 
   return (
     <div

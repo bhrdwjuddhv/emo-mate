@@ -1,30 +1,52 @@
-import { useEffect, useState } from "react";
-import socket from "../socket/socket.jsx";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useLocation } from "react-router-dom";
-
-let peer; 
+import socket, { connectSocket } from "../socket/socket.jsx";
+import { getStoredUser } from "../lib/api";
 
 export default function Room() {
   const { roomId } = useParams();
-  const name = new URLSearchParams(useLocation().search).get("name");
-  console.log(name,roomId);
+  const queryName = new URLSearchParams(useLocation().search).get("name")?.trim();
+  const name = queryName || getStoredUser() || "Anonymous";
+
   const [message, setMessage] = useState("");
   const [messages, setMessages] = useState([]);
 
-  const startCall = async () => {
-    peer = new RTCPeerConnection();
+  const peerRef = useRef(null);
+  const localStreamRef = useRef(null);
+  const localVideoRef = useRef(null);
+  const remoteVideoRef = useRef(null);
+
+  const cleanupPeer = useCallback(() => {
+    if (peerRef.current) {
+      peerRef.current.close();
+      peerRef.current = null;
+    }
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((track) => track.stop());
+      localStreamRef.current = null;
+    }
+  }, []);
+
+  const createPeerWithMedia = useCallback(async () => {
+    cleanupPeer();
+    const peer = new RTCPeerConnection();
+    peerRef.current = peer;
 
     const stream = await navigator.mediaDevices.getUserMedia({
       video: true,
       audio: true,
     });
+    localStreamRef.current = stream;
 
-    document.getElementById("localVideo").srcObject = stream;
-
+    if (localVideoRef.current) {
+      localVideoRef.current.srcObject = stream;
+    }
     stream.getTracks().forEach((track) => peer.addTrack(track, stream));
 
     peer.ontrack = (event) => {
-      document.getElementById("remoteVideo").srcObject = event.streams[0];
+      if (remoteVideoRef.current && event.streams[0]) {
+        remoteVideoRef.current.srcObject = event.streams[0];
+      }
     };
 
     peer.onicecandidate = (e) => {
@@ -33,70 +55,66 @@ export default function Room() {
       }
     };
 
+    return peer;
+  }, [cleanupPeer, roomId]);
+
+  const startCall = async () => {
+    const peer = await createPeerWithMedia();
     const offer = await peer.createOffer();
     await peer.setLocalDescription(offer);
-
     socket.emit("offer", { roomId, offer });
   };
 
   useEffect(() => {
-    socket.emit("join-room", { roomId, name });
+    const activeSocket = connectSocket();
+    activeSocket.emit("join-room", { roomId, name });
 
-    socket.on("receive-message", (data) => {
+    const handleReceiveMessage = (data) => {
       setMessages((prev) => [...prev, data]);
-    });
+    };
 
-    socket.on("offer", async (offer) => {
-      peer = new RTCPeerConnection();
-
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: true,
-        audio: true,
-      });
-
-      document.getElementById("localVideo").srcObject = stream;
-
-      stream.getTracks().forEach((track) => peer.addTrack(track, stream));
-
-      peer.ontrack = (event) => {
-        document.getElementById("remoteVideo").srcObject = event.streams[0];
-      };
-
-      peer.onicecandidate = (e) => {
-        if (e.candidate) {
-          socket.emit("ice-candidate", { roomId, candidate: e.candidate });
-        }
-      };
-
+    const handleOffer = async (offer) => {
+      const peer = await createPeerWithMedia();
       await peer.setRemoteDescription(offer);
       const answer = await peer.createAnswer();
       await peer.setLocalDescription(answer);
+      activeSocket.emit("answer", { roomId, answer });
+    };
 
-      socket.emit("answer", { roomId, answer });
-    });
+    const handleAnswer = async (answer) => {
+      if (!peerRef.current) return;
+      await peerRef.current.setRemoteDescription(answer);
+    };
 
-    socket.on("answer", async (answer) => {
-      await peer.setRemoteDescription(answer);
-    });
-
-    socket.on("ice-candidate", async (candidate) => {
+    const handleIceCandidate = async (candidate) => {
       try {
-        await peer.addIceCandidate(candidate);
+        if (!peerRef.current) return;
+        await peerRef.current.addIceCandidate(candidate);
       } catch (err) {
         console.error(err);
       }
-    });
+    };
+
+    activeSocket.on("receive-message", handleReceiveMessage);
+    activeSocket.on("offer", handleOffer);
+    activeSocket.on("answer", handleAnswer);
+    activeSocket.on("ice-candidate", handleIceCandidate);
 
     return () => {
-      socket.off("receive-message");
-      socket.off("offer");
-      socket.off("answer");
-      socket.off("ice-candidate");
+      activeSocket.emit("leave-room", { roomId });
+      activeSocket.off("receive-message", handleReceiveMessage);
+      activeSocket.off("offer", handleOffer);
+      activeSocket.off("answer", handleAnswer);
+      activeSocket.off("ice-candidate", handleIceCandidate);
+      cleanupPeer();
     };
-  }, []);
+  }, [roomId, name, createPeerWithMedia, cleanupPeer]);
 
   const sendMessage = () => {
-    socket.emit("send-message", { roomId, message, name });
+    const trimmed = message.trim();
+    if (!trimmed) return;
+    socket.emit("send-message", { roomId, message: trimmed, name });
+    setMessages((prev) => [...prev, { name, message: trimmed }]);
     setMessage("");
   };
 
@@ -104,8 +122,8 @@ export default function Room() {
     <div>
       <h2>Room: {roomId}</h2>
 
-      <video id="localVideo" autoPlay muted playsInline width="200" />
-      <video id="remoteVideo" autoPlay playsInline width="200" />
+      <video ref={localVideoRef} autoPlay muted playsInline width="200" />
+      <video ref={remoteVideoRef} autoPlay playsInline width="200" />
 
       {messages.map((m, i) => (
         <p key={i}>
@@ -116,7 +134,8 @@ export default function Room() {
       <input value={message} onChange={(e) => setMessage(e.target.value)} />
       <button onClick={sendMessage}>Send</button>
 
-      <br /><br />
+      <br />
+      <br />
       <button onClick={startCall}>Start Call</button>
     </div>
   );

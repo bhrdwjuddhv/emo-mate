@@ -8,21 +8,50 @@ import {
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from "recharts";
 import { useNavigate } from "react-router-dom";
 import { useEffect, useState } from "react";
+import { getStoredUser } from "../lib/api";
+
+const createRoomId = () =>
+  typeof crypto !== "undefined" && crypto.randomUUID
+    ? crypto.randomUUID()
+    : `room-${Date.now()}`;
 
 const UserDashboard = () => {
   const navigate = useNavigate();
 
-  const [username, setUsername] = useState(null);
+  const [username, setUsername] = useState(() => getStoredUser());
 
   useEffect(() => {
-    const storedUser = localStorage.getItem("emomate_user");
+    const syncAuth = () => {
+      setUsername(getStoredUser());
+    };
+    window.addEventListener("storage", syncAuth);
+    window.addEventListener("auth-change", syncAuth);
+    return () => {
+      window.removeEventListener("storage", syncAuth);
+      window.removeEventListener("auth-change", syncAuth);
+    };
+  }, []);
 
-    if (!storedUser) {
-      navigate("/login");
-    } else {
-      setUsername(storedUser);
+  useEffect(() => {
+    if (!username) {
+      navigate("/login", { replace: true });
     }
-  }, [navigate]);
+  }, [username, navigate]);
+
+  const startChatRoom = (roomId) => {
+    if (!username) {
+      navigate("/login", { replace: true });
+      return;
+    }
+    const targetRoom = roomId || createRoomId();
+    navigate(
+      `/room/${encodeURIComponent(targetRoom)}?name=${encodeURIComponent(username)}`
+    );
+  };
+
+  if (!username) {
+    return null;
+  }
 
   const pieData = [
     { name: "Completed", value: 6, color: "#22c55e" },
@@ -62,7 +91,7 @@ const UserDashboard = () => {
 
         <div className="flex items-center gap-3 bg-slate-900 border border-slate-800 px-3 py-1.5 rounded-full">
           <div className="w-8 h-8 rounded-full overflow-hidden bg-indigo-600 flex items-center justify-center text-white text-sm font-semibold">
-            {username?.charAt(0).toUpperCase()}
+            {username.charAt(0).toUpperCase()}
           </div>
           <span className="text-sm">{username}</span>
           <ChevronDown className="w-4 h-4 text-slate-400" />
@@ -104,7 +133,7 @@ const UserDashboard = () => {
                   </p>
 
                   <button
-                    onClick={() => navigate("/chat")}
+                    onClick={() => startChatRoom(`session-${l.name.toLowerCase()}`)}
                     className="
                       w-full
                       bg-indigo-600
@@ -134,7 +163,10 @@ const UserDashboard = () => {
               </p>
             </div>
 
-            <button className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 px-6 py-3 rounded-xl text-sm font-semibold">
+            <button
+              onClick={() => startChatRoom()}
+              className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 px-6 py-3 rounded-xl text-sm font-semibold"
+            >
               <MessageCircle className="w-4 h-4" />
               Start new chat
             </button>
