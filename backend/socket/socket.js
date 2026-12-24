@@ -1,34 +1,167 @@
+import { extractBearerToken, verifyToken } from "../utils/auth.js";
+import { isNonEmptyString, isPlainObject } from "../utils/validation.js";
+
+const MAX_ROOM_SIZE = 2;
+const MAX_ROOMS_PER_SOCKET = 5;
+const MAX_ROOM_ID_LENGTH = 128;
+const MAX_NAME_LENGTH = 50;
+const MAX_MESSAGE_LENGTH = 2000;
+
+const sanitizeDisplayName = (rawName) => {
+  if (typeof rawName !== "string") return "Anonymous";
+  const trimmed = rawName.trim();
+  if (!trimmed) return "Anonymous";
+  return trimmed.slice(0, MAX_NAME_LENGTH);
+};
+
+const getJoinedRoomId = (socket, rawRoomId) => {
+  if (!isNonEmptyString(rawRoomId, MAX_ROOM_ID_LENGTH)) return null;
+  const roomId = rawRoomId.trim();
+  return socket.rooms.has(roomId) ? roomId : null;
+};
+
+const getActiveRoomCount = (socket) => {
+  let count = 0;
+  for (const roomId of socket.rooms) {
+    if (roomId !== socket.id) count += 1;
+  }
+  return count;
+};
+
 const initSocket = (io) => {
+  io.use((socket, next) => {
+    const authToken = socket.handshake.auth?.token;
+    const headerToken = extractBearerToken(
+      socket.handshake.headers?.authorization
+    );
+    const hasAuthToken = authToken !== undefined && authToken !== null && authToken !== "";
+    const token = hasAuthToken ? authToken : headerToken;
+
+    if (token !== null && token !== undefined) {
+      if (typeof token !== "string" || !token.trim()) {
+        return next(new Error("Invalid or expired token"));
+      }
+      try {
+        socket.data.user = verifyToken(token.trim());
+        return next();
+      } catch {
+        return next(new Error("Invalid or expired token"));
+      }
+    }
+
+    if (process.env.REQUIRE_SOCKET_AUTH === "true") {
+      return next(new Error("Authentication required"));
+    }
+
+    return next();
+  });
+
   io.on("connection", (socket) => {
     console.log("User connected:", socket.id);
 
     // Join room
-    socket.on("join-room", ({ roomId, name }) => {
+    socket.on("join-room", (payload) => {
+      if (!isPlainObject(payload)) return;
+      if (!isNonEmptyString(payload.roomId, MAX_ROOM_ID_LENGTH)) return;
+
+      const roomId = payload.roomId.trim();
+      const authenticatedUser = socket.data.user;
+      const displayName = authenticatedUser
+        ? sanitizeDisplayName(
+            authenticatedUser.username ||
+              authenticatedUser.fullname ||
+              authenticatedUser.sub
+          )
+        : sanitizeDisplayName(payload.name);
+
+      if (socket.rooms.has(roomId)) {
+        socket.data.name = displayName;
+        return;
+      }
+
+      if (getActiveRoomCount(socket) >= MAX_ROOMS_PER_SOCKET) {
+        socket.emit("room-error", { error: "Too many active rooms" });
+        return;
+      }
+
+      const room = io.sockets.adapter.rooms.get(roomId);
+      if (room && room.size >= MAX_ROOM_SIZE) {
+        socket.emit("room-full", { roomId });
+        return;
+      }
+
+      socket.data.name = displayName;
       socket.join(roomId);
-      socket.to(roomId).emit("user-joined", { name });
-    });
-    // Chat message
-    socket.on("send-message", ({ roomId, message, name }) => {
-      // socket.join(roomId);
-      console.log(roomId, message, name);
-      io.to(roomId).emit("receive-message", { message, name });
+      socket.to(roomId).emit("user-joined", {
+        name: displayName,
+        socketId: socket.id,
+      });
     });
 
-    // WebRTC signaling
-    socket.on("offer", ({ roomId, offer }) => {
-      socket.to(roomId).emit("offer", offer);
+    // Leave room
+    socket.on("leave-room", (payload) => {
+      if (!isPlainObject(payload)) return;
+      const roomId = getJoinedRoomId(socket, payload.roomId);
+      if (!roomId) return;
+
+      socket.leave(roomId);
+      socket.to(roomId).emit("user-left", {
+        name: socket.data.name || "Anonymous",
+        socketId: socket.id,
+      });
     });
 
-    socket.on("answer", ({ roomId, answer }) => {
-      socket.to(roomId).emit("answer", answer);
+    // Chat message (exclude sender so ChatPage does not show duplicates)
+    socket.on("send-message", (payload) => {
+      if (!isPlainObject(payload)) return;
+      const roomId = getJoinedRoomId(socket, payload.roomId);
+      if (!roomId) return;
+      if (!isNonEmptyString(payload.message, MAX_MESSAGE_LENGTH)) return;
+
+      socket.to(roomId).emit("receive-message", {
+        message: payload.message.trim(),
+        name: socket.data.name || "Anonymous",
+        socketId: socket.id,
+      });
     });
 
-    socket.on("ice-candidate", ({ roomId, candidate }) => {
-      socket.to(roomId).emit("ice-candidate", candidate);
+    // WebRTC signaling (extra socketId argument stays compatible with 1-arg listeners)
+    socket.on("offer", (payload) => {
+      if (!isPlainObject(payload)) return;
+      const roomId = getJoinedRoomId(socket, payload.roomId);
+      if (!roomId || !isPlainObject(payload.offer)) return;
+
+      socket.to(roomId).emit("offer", payload.offer, socket.id);
+    });
+
+    socket.on("answer", (payload) => {
+      if (!isPlainObject(payload)) return;
+      const roomId = getJoinedRoomId(socket, payload.roomId);
+      if (!roomId || !isPlainObject(payload.answer)) return;
+
+      socket.to(roomId).emit("answer", payload.answer, socket.id);
+    });
+
+    socket.on("ice-candidate", (payload) => {
+      if (!isPlainObject(payload)) return;
+      const roomId = getJoinedRoomId(socket, payload.roomId);
+      if (!roomId || !isPlainObject(payload.candidate)) return;
+
+      socket.to(roomId).emit("ice-candidate", payload.candidate, socket.id);
+    });
+
+    socket.on("disconnecting", () => {
+      for (const roomId of socket.rooms) {
+        if (roomId === socket.id) continue;
+        socket.to(roomId).emit("user-left", {
+          name: socket.data.name || "Anonymous",
+          socketId: socket.id,
+        });
+      }
     });
 
     socket.on("disconnect", () => {
-      console.log("User disconnected");
+      console.log("User disconnected:", socket.id);
     });
   });
 };

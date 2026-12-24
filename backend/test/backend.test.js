@@ -1,0 +1,661 @@
+import test, { describe, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import bcrypt from "bcrypt";
+
+import User from "../schema/User.schema.js";
+import Listener from "../schema/Listener.schema.js";
+import { createApp } from "../config/app.js";
+import initSocket from "../socket/socket.js";
+import { signToken, verifyToken } from "../utils/auth.js";
+import { createRateLimiter } from "../utils/rateLimit.js";
+import {
+  isValidEmail,
+  isValidUsername,
+  validatePassword,
+  corsOriginCheck,
+} from "../utils/validation.js";
+
+process.env.JWT_SECRET = "test-jwt-secret-that-is-at-least-32-characters-long";
+
+const startTestServer = async () => {
+  const app = createApp();
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  return { server, baseUrl };
+};
+
+const closeServer = (server) =>
+  new Promise((resolve, reject) =>
+    server.close((err) => (err ? reject(err) : resolve()))
+  );
+
+const jsonFetch = async (url, options = {}) => {
+  const res = await fetch(url, {
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...(options.headers || {}),
+    },
+  });
+  const text = await res.text();
+  let body = text;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    // plain text response
+  }
+  return { status: res.status, headers: res.headers, body };
+};
+
+const createFakeSocketHarness = () => {
+  const middlewares = [];
+  let connectionHandler = null;
+  const rooms = new Map();
+
+  const io = {
+    sockets: { adapter: { rooms } },
+    use(fn) {
+      middlewares.push(fn);
+    },
+    on(event, fn) {
+      if (event === "connection") connectionHandler = fn;
+    },
+  };
+
+  initSocket(io);
+
+  const connectSocket = async (id, handshake = {}) => {
+    const handlers = new Map();
+    const emitted = [];
+    const roomEmits = [];
+    const socket = {
+      id,
+      handshake: { auth: {}, headers: {}, ...handshake },
+      data: {},
+      rooms: new Set([id]),
+      on(event, fn) {
+        handlers.set(event, fn);
+      },
+      emit(event, ...args) {
+        emitted.push({ event, args });
+      },
+      join(roomId) {
+        socket.rooms.add(roomId);
+        if (!rooms.has(roomId)) rooms.set(roomId, new Set());
+        rooms.get(roomId).add(id);
+      },
+      leave(roomId) {
+        socket.rooms.delete(roomId);
+        const set = rooms.get(roomId);
+        if (set) {
+          set.delete(id);
+          if (set.size === 0) rooms.delete(roomId);
+        }
+      },
+      to(roomId) {
+        return {
+          emit(event, ...args) {
+            roomEmits.push({ roomId, event, args });
+          },
+        };
+      },
+      trigger(event, ...args) {
+        const fn = handlers.get(event);
+        if (fn) fn(...args);
+      },
+      emitted,
+      roomEmits,
+    };
+
+    for (const mw of middlewares) {
+      await new Promise((resolve, reject) => {
+        mw(socket, (err) => (err ? reject(err) : resolve()));
+      });
+    }
+
+    connectionHandler(socket);
+    return socket;
+  };
+
+  return { connectSocket, rooms };
+};
+
+describe("Schemas", () => {
+  test("User schema trims/lowercases username and enforces role enum", () => {
+    const user = new User({ username: "  SilentMoon42  ", password: "hashedpassword" });
+    assert.equal(user.username, "silentmoon42");
+    assert.equal(user.role, "user");
+    assert.equal(user.validateSync(), undefined);
+
+    const shortUser = new User({ username: "  ab  ", password: "hashedpassword" });
+    assert.ok(shortUser.validateSync()?.errors?.username);
+
+    const badRole = new User({
+      username: "validuser",
+      password: "hashedpassword",
+      role: "admin",
+    });
+    assert.ok(badRole.validateSync()?.errors?.role);
+  });
+
+  test("Listener schema trims/lowercases email and defaults role to lowercase listener", () => {
+    const listener = new Listener({
+      fullname: "  Alice Smith  ",
+      email: "  Alice+Test@Example.INFO  ",
+      password: "hashedpassword",
+    });
+    assert.equal(listener.fullname, "Alice Smith");
+    assert.equal(listener.email, "alice+test@example.info");
+    assert.equal(listener.role, "listener");
+    assert.equal(listener.validateSync(), undefined);
+
+    const badFullname = new Listener({
+      fullname: "   ",
+      email: "a@b.com",
+      password: "hashedpassword",
+    });
+    assert.ok(badFullname.validateSync()?.errors?.fullname);
+  });
+});
+
+describe("Validation helpers", () => {
+  test("isValidEmail handles modern emails and avoids ReDoS", () => {
+    assert.equal(isValidEmail("user+tag@gmail.com"), true);
+    assert.equal(isValidEmail("alice@example.info"), true);
+    assert.equal(isValidEmail("alice@sub.example.online"), true);
+    assert.equal(isValidEmail("bad"), false);
+    assert.equal(isValidEmail("a..b@example.com"), false);
+    assert.equal(isValidEmail(".a@example.com"), false);
+    assert.equal(isValidEmail("a@-example.com"), false);
+    assert.equal(isValidEmail("a b@example.com"), false);
+    assert.equal(isValidEmail(undefined), false);
+    assert.equal(isValidEmail({ $ne: "" }), false);
+
+    const start = Date.now();
+    assert.equal(isValidEmail(`${"a.".repeat(50)}!@example.com`), false);
+    assert.ok(Date.now() - start < 100);
+  });
+
+  test("validatePassword rejects undefined, short, and >72-byte passwords", () => {
+    assert.equal(validatePassword(undefined).valid, false);
+    assert.equal(validatePassword(null).valid, false);
+    assert.equal(validatePassword("12345").valid, false);
+    assert.equal(validatePassword("123456").valid, true);
+    assert.equal(validatePassword("a".repeat(73)).valid, false);
+    assert.equal(validatePassword("😀".repeat(19)).valid, false); // 76 UTF-8 bytes
+  });
+
+  test("isValidUsername rejects whitespace, arrays, objects, and bad chars", () => {
+    assert.equal(isValidUsername("SilentMoon421"), true);
+    assert.equal(isValidUsername("calm_moon-1"), true);
+    assert.equal(isValidUsername("   "), false);
+    assert.equal(isValidUsername("ab"), false);
+    assert.equal(isValidUsername("a".repeat(31)), false);
+    assert.equal(isValidUsername("bad name"), false);
+    assert.equal(isValidUsername(["abc"]), false);
+    assert.equal(isValidUsername({ $ne: "" }), false);
+  });
+
+  test("corsOriginCheck allows configured origins and blocks others", () => {
+    let allowed;
+    corsOriginCheck(undefined, (_err, result) => {
+      allowed = result;
+    });
+    assert.equal(allowed, true);
+
+    corsOriginCheck("https://emomate.vercel.app", (_err, result) => {
+      allowed = result;
+    });
+    assert.equal(allowed, true);
+
+    corsOriginCheck("https://evil.example", (_err, result) => {
+      allowed = result;
+    });
+    assert.equal(allowed, false);
+  });
+});
+
+describe("HTTP routes", () => {
+  const servers = [];
+
+  afterEach(async (t) => {
+    t.mock.restoreAll();
+    while (servers.length > 0) {
+      await closeServer(servers.pop());
+    }
+  });
+
+  test("root, 404, malformed JSON, and x-powered-by disabled", async () => {
+    const { server, baseUrl } = await startTestServer();
+    servers.push(server);
+
+    const root = await fetch(`${baseUrl}/`);
+    assert.equal(root.status, 200);
+    assert.equal(root.headers.get("x-powered-by"), null);
+
+    const missing = await jsonFetch(`${baseUrl}/does-not-exist`);
+    assert.equal(missing.status, 404);
+    assert.deepEqual(missing.body, { error: "Route not found" });
+
+    const malformed = await jsonFetch(`${baseUrl}/user/login`, {
+      method: "POST",
+      body: "{bad-json",
+    });
+    assert.equal(malformed.status, 400);
+    assert.deepEqual(malformed.body, { error: "Invalid JSON payload" });
+  });
+
+  test("generate-username succeeds and returns 503 when pool is exhausted", async (t) => {
+    const { server, baseUrl } = await startTestServer();
+    servers.push(server);
+
+    t.mock.method(User, "exists", async () => null);
+    const ok = await jsonFetch(`${baseUrl}/user/generate-username`);
+    assert.equal(ok.status, 200);
+    assert.equal(typeof ok.body.username, "string");
+
+    t.mock.restoreAll();
+    t.mock.method(User, "exists", async () => ({ _id: "1" }));
+    const exhausted = await jsonFetch(`${baseUrl}/user/generate-username`);
+    assert.equal(exhausted.status, 503);
+  });
+
+  test("check-username rejects invalid types and catches DB errors", async (t) => {
+    const { server, baseUrl } = await startTestServer();
+    servers.push(server);
+
+    const arr = await jsonFetch(`${baseUrl}/user/check-username?username=abc&username=def`);
+    assert.equal(arr.status, 400);
+
+    const obj = await jsonFetch(`${baseUrl}/user/check-username?username[$ne]=x`);
+    assert.equal(obj.status, 400);
+
+    t.mock.method(User, "exists", async (filter) => {
+      assert.equal(filter.username, "silentmoon");
+      return null;
+    });
+    const ok = await jsonFetch(`${baseUrl}/user/check-username?username=%20SilentMoon%20`);
+    assert.equal(ok.status, 200);
+    assert.deepEqual(ok.body, { available: true });
+
+    t.mock.restoreAll();
+    t.mock.method(User, "exists", async () => {
+      throw new Error("secret db error");
+    });
+    const dbErr = await jsonFetch(`${baseUrl}/user/check-username?username=SilentMoon`);
+    assert.equal(dbErr.status, 500);
+    assert.deepEqual(dbErr.body, { error: "Internal server error" });
+  });
+
+  test("user signup validates inputs, handles race condition, and issues JWT", async (t) => {
+    const { server, baseUrl } = await startTestServer();
+    servers.push(server);
+
+    assert.equal(
+      (await jsonFetch(`${baseUrl}/user/signup`, { method: "POST", body: "{}" })).status,
+      400
+    );
+    assert.equal(
+      (
+        await jsonFetch(`${baseUrl}/user/signup`, {
+          method: "POST",
+          body: JSON.stringify({ username: "validuser" }),
+        })
+      ).status,
+      400
+    );
+
+    t.mock.method(User, "exists", async () => null);
+    t.mock.method(User.prototype, "save", async function () {
+      assert.equal(this.username, "silentmoon");
+      assert.equal(this.role, "user");
+      return { _id: "507f1f77bcf86cd799439011", username: this.username, role: this.role };
+    });
+
+    const created = await jsonFetch(`${baseUrl}/user/signup`, {
+      method: "POST",
+      body: JSON.stringify({ username: " SilentMoon ", password: "password123" }),
+    });
+    assert.equal(created.status, 201);
+    assert.equal(created.body.username, "silentmoon");
+    const decoded = verifyToken(created.body.token);
+    assert.equal(decoded.sub, "507f1f77bcf86cd799439011");
+    assert.equal(decoded.role, "user");
+
+    // Duplicate race condition (11000)
+    t.mock.restoreAll();
+    t.mock.method(User, "exists", async () => null);
+    t.mock.method(User.prototype, "save", async () => {
+      const err = new Error("duplicate key");
+      err.code = 11000;
+      throw err;
+    });
+    const conflict = await jsonFetch(`${baseUrl}/user/signup`, {
+      method: "POST",
+      body: JSON.stringify({ username: "silentmoon", password: "password123" }),
+    });
+    assert.equal(conflict.status, 409);
+    assert.deepEqual(conflict.body, { error: "Username already taken" });
+  });
+
+  test("user login blocks NoSQL objects, avoids enumeration, handles bcrypt errors, and issues JWT", async (t) => {
+    const { server, baseUrl } = await startTestServer();
+    servers.push(server);
+
+    const nosql = await jsonFetch(`${baseUrl}/user/login`, {
+      method: "POST",
+      body: JSON.stringify({ username: { $ne: "" }, password: "password123" }),
+    });
+    assert.equal(nosql.status, 400);
+
+    const hashedPassword = await bcrypt.hash("password123", 4);
+
+    t.mock.method(User, "findOne", async () => null);
+    const missing = await jsonFetch(`${baseUrl}/user/login`, {
+      method: "POST",
+      body: JSON.stringify({ username: "ghost", password: "password123" }),
+    });
+    assert.equal(missing.status, 401);
+    assert.deepEqual(missing.body, { error: "Invalid username or password" });
+
+    t.mock.restoreAll();
+    t.mock.method(User, "findOne", async (filter) => {
+      assert.equal(filter.username, "silentmoon");
+      return {
+        _id: "507f1f77bcf86cd799439011",
+        username: "silentmoon",
+        password: hashedPassword,
+        role: "user",
+      };
+    });
+
+    const wrongPass = await jsonFetch(`${baseUrl}/user/login`, {
+      method: "POST",
+      body: JSON.stringify({ username: "SilentMoon", password: "wrong" }),
+    });
+    assert.equal(wrongPass.status, 401);
+    assert.deepEqual(wrongPass.body, { error: "Invalid username or password" });
+
+    const ok = await jsonFetch(`${baseUrl}/user/login`, {
+      method: "POST",
+      body: JSON.stringify({ username: "SilentMoon", password: "password123" }),
+    });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body.username, "silentmoon");
+    assert.equal(verifyToken(ok.body.token).username, "silentmoon");
+
+    t.mock.method(bcrypt, "compare", async () => {
+      throw new Error("bcrypt boom");
+    });
+    const bcryptErr = await jsonFetch(`${baseUrl}/user/login`, {
+      method: "POST",
+      body: JSON.stringify({ username: "SilentMoon", password: "password123" }),
+    });
+    assert.equal(bcryptErr.status, 500);
+    assert.deepEqual(bcryptErr.body, { error: "Internal server error" });
+  });
+
+  test("listener signup fixes fullname typo, email casing/regex, bcrypt error, and role", async (t) => {
+    const { server, baseUrl } = await startTestServer();
+    servers.push(server);
+
+    const missingName = await jsonFetch(`${baseUrl}/listener/signup`, {
+      method: "POST",
+      body: JSON.stringify({ email: "a@b.com", password: "password123" }),
+    });
+    assert.equal(missingName.status, 400);
+
+    const shortName = await jsonFetch(`${baseUrl}/listener/signup`, {
+      method: "POST",
+      body: JSON.stringify({
+        fullname: "ab",
+        email: "a@b.com",
+        password: "password123",
+      }),
+    });
+    assert.equal(shortName.status, 400);
+
+    t.mock.method(Listener.prototype, "save", async function () {
+      assert.equal(this.fullname, "Alice Listener");
+      assert.equal(this.email, "alice+care@example.info");
+      assert.equal(this.role, "listener");
+      assert.equal(this.status, "pending");
+      return this;
+    });
+
+    const created = await jsonFetch(`${baseUrl}/listener/signup`, {
+      method: "POST",
+      body: JSON.stringify({
+        fullname: "  Alice Listener  ",
+        email: "  Alice+Care@Example.INFO  ",
+        password: "password123",
+        bio: "  Here to listen  ",
+      }),
+    });
+    assert.equal(created.status, 201);
+
+    t.mock.restoreAll();
+    t.mock.method(bcrypt, "hash", async () => {
+      throw new Error("hash failure");
+    });
+    const hashErr = await jsonFetch(`${baseUrl}/listener/signup`, {
+      method: "POST",
+      body: JSON.stringify({
+        fullname: "Alice Listener",
+        email: "alice@example.com",
+        password: "password123",
+      }),
+    });
+    assert.equal(hashErr.status, 500);
+    assert.deepEqual(hashErr.body, { error: "Internal server error" });
+  });
+
+  test("listener login blocks NoSQL objects, checks password before status, checks isActive, and issues JWT", async (t) => {
+    const { server, baseUrl } = await startTestServer();
+    servers.push(server);
+
+    const nosql = await jsonFetch(`${baseUrl}/listener/login`, {
+      method: "POST",
+      body: JSON.stringify({ email: { $ne: "" }, password: "password123" }),
+    });
+    assert.equal(nosql.status, 400);
+
+    const hashedPassword = await bcrypt.hash("password123", 4);
+    let mockListener = {
+      _id: "507f1f77bcf86cd799439022",
+      fullname: "Alice",
+      email: "alice@example.com",
+      password: hashedPassword,
+      role: "listener",
+      status: "pending",
+      isActive: true,
+    };
+
+    t.mock.method(Listener, "findOne", async (filter) => {
+      assert.equal(filter.email, "alice@example.com");
+      return mockListener;
+    });
+
+    // Wrong password on pending account must return 401, not 403
+    const wrongPassPending = await jsonFetch(`${baseUrl}/listener/login`, {
+      method: "POST",
+      body: JSON.stringify({ email: "ALICE@EXAMPLE.COM", password: "wrong" }),
+    });
+    assert.equal(wrongPassPending.status, 401);
+
+    const pending = await jsonFetch(`${baseUrl}/listener/login`, {
+      method: "POST",
+      body: JSON.stringify({ email: "ALICE@EXAMPLE.COM", password: "password123" }),
+    });
+    assert.equal(pending.status, 403);
+    assert.equal(pending.body.error, "Your account is not approved yet");
+
+    mockListener = { ...mockListener, status: "rejected" };
+    const rejected = await jsonFetch(`${baseUrl}/listener/login`, {
+      method: "POST",
+      body: JSON.stringify({ email: "alice@example.com", password: "password123" }),
+    });
+    assert.equal(rejected.status, 403);
+    assert.equal(rejected.body.error, "Your listener application was not approved");
+
+    mockListener = { ...mockListener, status: "approved", isActive: false };
+    const inactive = await jsonFetch(`${baseUrl}/listener/login`, {
+      method: "POST",
+      body: JSON.stringify({ email: "alice@example.com", password: "password123" }),
+    });
+    assert.equal(inactive.status, 403);
+    assert.equal(inactive.body.error, "Your account has been deactivated");
+
+    mockListener = { ...mockListener, status: "approved", isActive: true };
+    const ok = await jsonFetch(`${baseUrl}/listener/login`, {
+      method: "POST",
+      body: JSON.stringify({ email: "alice@example.com", password: "password123" }),
+    });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body.listener.email, "alice@example.com");
+    assert.equal(verifyToken(ok.body.token).role, "listener");
+  });
+
+  test("rate limiter returns 429 with Retry-After header", () => {
+    const limiter = createRateLimiter({ windowMs: 60_000, max: 2, message: "Slow down" });
+    const req = { ip: "127.0.0.1" };
+    let nextCalls = 0;
+    const headers = {};
+    let statusCode = null;
+    let payload = null;
+    const res = {
+      set(k, v) {
+        headers[k] = v;
+      },
+      status(code) {
+        statusCode = code;
+        return this;
+      },
+      json(body) {
+        payload = body;
+      },
+    };
+
+    limiter(req, res, () => {
+      nextCalls += 1;
+    });
+    limiter(req, res, () => {
+      nextCalls += 1;
+    });
+    limiter(req, res, () => {
+      nextCalls += 1;
+    });
+
+    assert.equal(nextCalls, 2);
+    assert.equal(statusCode, 429);
+    assert.deepEqual(payload, { error: "Slow down" });
+    assert.ok(Number(headers["Retry-After"]) >= 1);
+  });
+});
+
+describe("Socket.IO handlers", () => {
+  afterEach((t) => {
+    delete process.env.REQUIRE_SOCKET_AUTH;
+    t.mock.restoreAll();
+  });
+
+  test("handles malformed payloads, prevents echo/logging, enforces room cap & membership", async (t) => {
+    const logs = [];
+    t.mock.method(console, "log", (...args) => logs.push(args));
+
+    const { connectSocket } = createFakeSocketHarness();
+    const s1 = await connectSocket("s1");
+    const s2 = await connectSocket("s2");
+    const s3 = await connectSocket("s3");
+
+    // Malformed payloads must not throw
+    s1.trigger("join-room", null);
+    s1.trigger("send-message", undefined);
+    s1.trigger("offer", "bad");
+
+    // Cannot emit to room before joining
+    s1.trigger("send-message", { roomId: "room-1", message: "hi" });
+    s1.trigger("offer", { roomId: "room-1", offer: { type: "offer", sdp: "x" } });
+    assert.equal(s1.roomEmits.length, 0);
+
+    // Join room (max 2 peers)
+    s1.trigger("join-room", { roomId: "room-1", name: "Alice" });
+    s2.trigger("join-room", { roomId: "room-1", name: "Bob" });
+    s3.trigger("join-room", { roomId: "room-1", name: "Eve" });
+    assert.deepEqual(s3.emitted, [{ event: "room-full", args: [{ roomId: "room-1" }] }]);
+
+    // Chat message uses socket.to (no echo), uses stored name (no spoof), and never logs content
+    s1.trigger("send-message", {
+      roomId: "room-1",
+      message: "  private feeling  ",
+      name: "SpoofedName",
+    });
+    assert.deepEqual(s1.roomEmits, [
+      {
+        roomId: "room-1",
+        event: "user-joined",
+        args: [{ name: "Alice", socketId: "s1" }],
+      },
+      {
+        roomId: "room-1",
+        event: "receive-message",
+        args: [{ message: "private feeling", name: "Alice", socketId: "s1" }],
+      },
+    ]);
+    assert.equal(
+      logs.some((entry) => JSON.stringify(entry).includes("private feeling")),
+      false
+    );
+
+    // Signaling emits raw payload first + sender socketId second
+    const offer = { type: "offer", sdp: "abc" };
+    s1.trigger("offer", { roomId: "room-1", offer });
+    assert.deepEqual(s1.roomEmits[2], {
+      roomId: "room-1",
+      event: "offer",
+      args: [offer, "s1"],
+    });
+
+    // Disconnecting notifies peer
+    s2.trigger("disconnecting");
+    assert.deepEqual(s2.roomEmits, [
+      {
+        roomId: "room-1",
+        event: "user-joined",
+        args: [{ name: "Bob", socketId: "s2" }],
+      },
+      {
+        roomId: "room-1",
+        event: "user-left",
+        args: [{ name: "Bob", socketId: "s2" }],
+      },
+    ]);
+  });
+
+  test("validates JWT on socket handshake and enforces REQUIRE_SOCKET_AUTH", async () => {
+    const { connectSocket } = createFakeSocketHarness();
+    const token = signToken({ sub: "u1", username: "calmstar", role: "user" });
+
+    const authed = await connectSocket("s1", { auth: { token } });
+    authed.trigger("join-room", { roomId: "room-auth", name: "FakeName" });
+    authed.trigger("send-message", { roomId: "room-auth", message: "hello" });
+    assert.equal(authed.roomEmits[0].event, "user-joined");
+    assert.equal(authed.roomEmits[0].args[0].name, "calmstar");
+    assert.equal(authed.roomEmits[1].event, "receive-message");
+    assert.equal(authed.roomEmits[1].args[0].name, "calmstar");
+
+    await assert.rejects(
+      () => connectSocket("s2", { auth: { token: "invalid-token" } }),
+      /Invalid or expired token/
+    );
+
+    process.env.REQUIRE_SOCKET_AUTH = "true";
+    await assert.rejects(
+      () => connectSocket("s3"),
+      /Authentication required/
+    );
+  });
+});

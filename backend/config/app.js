@@ -1,268 +1,425 @@
-import express from 'express';
-import cors from 'cors';
-import mongoose from 'mongoose';
-import bcrypt from 'bcrypt';
-import jwt from 'jsonwebtoken';
-import dotenv from "dotenv";
-
-dotenv.config();
-console.log(process.env.DB_URL)
-
-const app = express();
-
-app.use(cors());
-app.use(express.json());
-
-app.get("/", (req, res) => {
-  res.send("EmoMate Backend is Live 🚀");
-});
+import "dotenv/config";
+import crypto from "crypto";
+import express from "express";
+import cors from "cors";
+import mongoose from "mongoose";
+import bcrypt from "bcrypt";
 
 import User from "../schema/User.schema.js";
-import Listener from '../schema/Listener.schema.js';
+import Listener from "../schema/Listener.schema.js";
+import { signToken } from "../utils/auth.js";
+import { createRateLimiter } from "../utils/rateLimit.js";
+import {
+  MIN_FULLNAME_LENGTH,
+  MAX_FULLNAME_LENGTH,
+  MAX_BIO_LENGTH,
+  corsOriginCheck,
+  isPlainObject,
+  isValidEmail,
+  isValidUsername,
+  normalizeEmail,
+  normalizeUsername,
+  validatePassword,
+} from "../utils/validation.js";
 
-// const passwordRegex = /^(?=.*\d)(?=.*[a-z])(?=.*[A-Z]).{6,20}$/;
-const passwordRegex = /^.{6,}$/;
-let emailRegex = /^\w+([\.-]?\w+)*@\w+([\.-]?\w+)*(\.\w{2,3})+$/;
+const BCRYPT_SALT_ROUNDS = 10;
+const MAX_USERNAME_GEN_ATTEMPTS = 25;
 
+const USERNAME_ADJECTIVES = [
+  "Silent",
+  "Calm",
+  "Gentle",
+  "Brave",
+  "Kind",
+  "Lonely",
+  "Quiet",
+  "Soft",
+  "Hopeful",
+  "Free",
+];
 
-const connectDB = async () => {
-  try {
-    await mongoose.connect(process.env.DB_URL);
-    console.log("✅ MongoDB Connected");
-  } catch (error) {
-    console.error("❌ DB Error:", error.message);
-    process.exit(1);
+const USERNAME_NOUNS = [
+  "Sky",
+  "Moon",
+  "River",
+  "Leaf",
+  "Ocean",
+  "Star",
+  "Cloud",
+  "Forest",
+  "Stone",
+  "Wind",
+];
+
+let dummyHashPromise = null;
+const getDummyHash = () => {
+  if (!dummyHashPromise) {
+    dummyHashPromise = bcrypt.hash(
+      crypto.randomBytes(16).toString("hex"),
+      BCRYPT_SALT_ROUNDS
+    );
   }
+  return dummyHashPromise;
 };
-connectDB();
 
-// Username-Generator.....
-app.get("/user/generate-username", async (req, res) => {
+const asyncHandler = (fn) => (req, res, next) =>
+  Promise.resolve(fn(req, res, next)).catch(next);
 
-  const adjectives = [
-    "Silent","Calm","Gentle","Brave","Kind",
-    "Lonely","Quiet","Soft","Hopeful","Free"
-  ];
+const handleMongooseError = (err, res, duplicateMessage) => {
+  if (err?.code === 11000) {
+    return res.status(409).json({ error: duplicateMessage });
+  }
+  if (err?.name === "ValidationError") {
+    const firstError = Object.values(err.errors || {})[0];
+    return res
+      .status(400)
+      .json({ error: firstError?.message || "Invalid input" });
+  }
+  throw err;
+};
 
-  const nouns = [
-    "Sky","Moon","River","Leaf","Ocean",
-    "Star","Cloud","Forest","Stone","Wind"
-  ];
+export const connectDB = async () => {
+  const dbUrl = process.env.DB_URL?.trim();
+  if (!dbUrl) {
+    throw new Error("DB_URL environment variable is required");
+  }
+  await mongoose.connect(dbUrl);
+  console.log("✅ MongoDB Connected");
+};
 
-  let username;
-  let exists = true;
+export const createApp = () => {
+  const app = express();
 
-  while(exists){
-    const adj = adjectives[Math.floor(Math.random() * adjectives.length)];
-    const noun = nouns[Math.floor(Math.random() * nouns.length)];
-    const suffix = Math.floor(100 + Math.random() * 900); // 3 digits
+  app.disable("x-powered-by");
 
-    username = `${adj}${noun}${suffix}`;
-    exists = await User.exists({ username });
+  if (process.env.TRUST_PROXY === "true" || process.env.TRUST_PROXY === "1") {
+    app.set("trust proxy", 1);
   }
 
-  return res.status(200).json({ username });
+  app.use(cors({ origin: corsOriginCheck }));
+  app.use(express.json({ limit: "16kb" }));
 
-});
-
-
-// Check - Username....
-app.get("/user/check-username", async (req, res) => {
-
-  const { username } = req.query;
-
-  if(!username || username.length < 3){
-    return res.status(400).json({ available: false });
-  }
-
-  const exists = await User.exists({ username: username.toLowerCase() });
-
-  return res.status(200).json({
-    available: !exists
-  });
-});
-
-
-
-// User Sign-up...
-app.post("/user/signup", async (req, res) => {
-
-  let { username, password } = req.body;
-  username = username.toLowerCase();
-
-  if(!username || username.length < 3){
-    return res.status(403).json({ error: "Username must be at least 3 characters long" });
-  }
-
-  if(!passwordRegex.test(password)){
-    return res.status(403).json({ error: "Password must be at least 6 characters long" })
-  }
-
-  const existing = await User.findOne({ username });
-  if(existing){
-    return res.status(403).json({ error: "Username already taken" });
-  }
-
-  bcrypt.hash(password, 10, async (err, hashed_password) => {
-
-    if(err){
-      return res.status(500).json({ error: "password hashing failed" });
-    }
-
-    let user = new User({
-      username,
-      password: hashed_password,
-      role: "user"
-    });
-
-    user.save()
-    .then((u) => {
-      return res.status(200).json({
-        message: "User registered successfully",
-        userId: u._id,
-        username: u.username
-      });
-    })
-    .catch(err => {
-      return res.status(500).json({ error: err.message });
-    });
-
+  const usernameLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    max: 60,
+    message: "Too many username requests. Please try again shortly.",
   });
 
-});
-
-
-// user Login......
-app.post("/user/login", async (req, res) => {
-
-  let { username, password } = req.body;
-
-  if(!username || !password){
-    return res.status(403).json({ error: "All fields are required" });
-  }
-
-  let user = await User.findOne({ username });
-
-  if(!user){
-    return res.status(403).json({ error: "Invalid username" });
-  }
-
-  bcrypt.compare(password, user.password, (err, result) => {
-
-    if(!result){
-      return res.status(403).json({ error: "Incorrect password" });
-    }
-
-    if(err){
-      return res.status(405).json({ error: "Error occured while login please try again" });
-    }
-
-    return res.status(200).json({
-      username: user.username
-    });
-
+  const signupLimiter = createRateLimiter({
+    windowMs: 60 * 60 * 1000,
+    max: 15,
+    message: "Too many signup attempts. Please try again later.",
   });
 
-});
+  const loginLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 20,
+    message: "Too many login attempts. Please try again later.",
+  });
 
-// Listener Signup....
-app.post("/listener/signup", async (req, res) => {
+  app.get("/", (req, res) => {
+    res.send("EmoMate Backend is Live 🚀");
+  });
 
-  let { fullname, email, password, bio } = req.body;
+  // Username generator
+  app.get(
+    "/user/generate-username",
+    usernameLimiter,
+    asyncHandler(async (req, res) => {
+      const tryGenerate = async (minSuffix, maxSuffixExclusive) => {
+        for (let attempt = 0; attempt < MAX_USERNAME_GEN_ATTEMPTS; attempt += 1) {
+          const adj = USERNAME_ADJECTIVES[crypto.randomInt(USERNAME_ADJECTIVES.length)];
+          const noun = USERNAME_NOUNS[crypto.randomInt(USERNAME_NOUNS.length)];
+          const suffix = crypto.randomInt(minSuffix, maxSuffixExclusive);
+          const candidate = `${adj}${noun}${suffix}`;
+          const exists = await User.exists({ username: candidate.toLowerCase() });
+          if (!exists) {
+            return candidate;
+          }
+        }
+        return null;
+      };
 
-  if(fullname.lenght < 3){
-    return res.status(403).json({ error: "Fullname must be at least 3 characters long" });
-  }
+      const username =
+        (await tryGenerate(100, 1000)) || (await tryGenerate(100000, 1000000));
 
-  if(!emailRegex.test(email)){
-    return res.status(403).json({ error: "Invalid email" });
-  }
-
-  if(!passwordRegex.test(password)){
-    return res.status(403).json({ error: "Password should be 6-20 characters with 1 uppercase, 1 lowercase and 1 number" });  
-  }
-
-  bcrypt.hash(password, 10, async (err, hashed_password) => {
-
-    let listener = new Listener({
-        fullname,
-        email,
-        password: hashed_password,
-        bio,
-        role: "listener",
-        status: "pending"
-    });
-
-    listener.save()
-    .then(l => {
-      return res.status(200).json({
-        message: "Listener registered. Awaiting admin approval."
-      });
-    })
-    .catch(err => {
-      if(err.code === 11000){
-        return res.status(403).json({ error: "Email already exists" });
+      if (!username) {
+        return res
+          .status(503)
+          .json({ error: "Unable to generate a unique username right now" });
       }
-      return res.status(500).json({ error: err.message });
-    });
 
-  });
+      return res.status(200).json({ username });
+    })
+  );
 
-});
+  // Check username availability
+  app.get(
+    "/user/check-username",
+    usernameLimiter,
+    asyncHandler(async (req, res) => {
+      const rawUsername = req.query.username;
 
-
-// Listener Login....
-app.post("/listener/login", async (req, res) => {
-  try {
-    const { email, password } = req.body;
-
-    // Validate input
-    if (!email || !password) {
-      return res.status(403).json({ error: "All fields are required" });
-    }
-
-    // Find listener
-    const listener = await Listener.findOne({ email });
-
-    if (!listener) {
-      return res.status(403).json({ error: "Invalid email" });
-    }
-
-    // Check approval status
-    if (listener.status !== "approved") {
-      return res.status(403).json({
-        error: "Your account is not approved yet"
-      });
-    }
-
-    // Compare password
-    bcrypt.compare(password, listener.password, (err, result) => {
-      if (err) {
-        return res.status(500).json({
-          error: "Error occurred while login. Please try again"
+      if (typeof rawUsername !== "string" || !isValidUsername(rawUsername)) {
+        return res.status(400).json({
+          available: false,
+          error:
+            "Username must be 3-30 characters and contain only letters, numbers, hyphens, or underscores",
         });
       }
 
-      if (!result) {
-        return res.status(403).json({ error: "Incorrect password" });
+      const username = normalizeUsername(rawUsername);
+      const exists = await User.exists({ username });
+
+      return res.status(200).json({ available: !exists });
+    })
+  );
+
+  // User signup
+  app.post(
+    "/user/signup",
+    signupLimiter,
+    asyncHandler(async (req, res) => {
+      const body = isPlainObject(req.body) ? req.body : {};
+      const { username: rawUsername, password } = body;
+
+      if (typeof rawUsername !== "string" || !isValidUsername(rawUsername)) {
+        return res.status(400).json({
+          error:
+            "Username must be 3-30 characters and contain only letters, numbers, hyphens, or underscores",
+        });
       }
 
-      // Success response
+      const passwordCheck = validatePassword(password);
+      if (!passwordCheck.valid) {
+        return res.status(400).json({ error: passwordCheck.error });
+      }
+
+      const username = normalizeUsername(rawUsername);
+
+      const existing = await User.exists({ username });
+      if (existing) {
+        return res.status(409).json({ error: "Username already taken" });
+      }
+
+      const hashedPassword = await bcrypt.hash(password, BCRYPT_SALT_ROUNDS);
+
+      try {
+        const user = new User({
+          username,
+          password: hashedPassword,
+          role: "user",
+        });
+        const savedUser = await user.save();
+
+        const token = signToken({
+          sub: String(savedUser._id),
+          username: savedUser.username,
+          role: savedUser.role,
+        });
+
+        return res.status(201).json({
+          message: "User registered successfully",
+          userId: savedUser._id,
+          username: savedUser.username,
+          token,
+        });
+      } catch (err) {
+        return handleMongooseError(err, res, "Username already taken");
+      }
+    })
+  );
+
+  // User login
+  app.post(
+    "/user/login",
+    loginLimiter,
+    asyncHandler(async (req, res) => {
+      const body = isPlainObject(req.body) ? req.body : {};
+      const { username: rawUsername, password } = body;
+
+      if (typeof rawUsername !== "string" || typeof password !== "string") {
+        return res.status(400).json({ error: "All fields are required" });
+      }
+
+      const username = normalizeUsername(rawUsername);
+      if (!username || !password) {
+        return res.status(400).json({ error: "All fields are required" });
+      }
+
+      const user = await User.findOne({ username });
+      const hashToCompare = user ? user.password : await getDummyHash();
+      const isPasswordValid = await bcrypt.compare(password, hashToCompare);
+
+      if (!user || !isPasswordValid) {
+        return res.status(401).json({ error: "Invalid username or password" });
+      }
+
+      const token = signToken({
+        sub: String(user._id),
+        username: user.username,
+        role: user.role,
+      });
+
+      return res.status(200).json({
+        username: user.username,
+        token,
+      });
+    })
+  );
+
+  // Listener signup
+  app.post(
+    "/listener/signup",
+    signupLimiter,
+    asyncHandler(async (req, res) => {
+      const body = isPlainObject(req.body) ? req.body : {};
+      const { fullname: rawFullname, email: rawEmail, password, bio: rawBio } = body;
+
+      if (typeof rawFullname !== "string") {
+        return res.status(400).json({
+          error: `Fullname must be between ${MIN_FULLNAME_LENGTH} and ${MAX_FULLNAME_LENGTH} characters long`,
+        });
+      }
+
+      const fullname = rawFullname.trim();
+      if (
+        fullname.length < MIN_FULLNAME_LENGTH ||
+        fullname.length > MAX_FULLNAME_LENGTH
+      ) {
+        return res.status(400).json({
+          error: `Fullname must be between ${MIN_FULLNAME_LENGTH} and ${MAX_FULLNAME_LENGTH} characters long`,
+        });
+      }
+
+      if (typeof rawEmail !== "string" || !isValidEmail(rawEmail)) {
+        return res.status(400).json({ error: "Invalid email" });
+      }
+
+      const passwordCheck = validatePassword(password);
+      if (!passwordCheck.valid) {
+        return res.status(400).json({ error: passwordCheck.error });
+      }
+
+      let bio;
+      if (rawBio !== undefined && rawBio !== null) {
+        if (typeof rawBio !== "string") {
+          return res.status(400).json({ error: "Bio must be a string" });
+        }
+        bio = rawBio.trim();
+        if (bio.length > MAX_BIO_LENGTH) {
+          return res
+            .status(400)
+            .json({ error: `Bio must be at most ${MAX_BIO_LENGTH} characters long` });
+        }
+      }
+
+      const email = normalizeEmail(rawEmail);
+      const hashedPassword = await bcrypt.hash(password, BCRYPT_SALT_ROUNDS);
+
+      try {
+        const listener = new Listener({
+          fullname,
+          email,
+          password: hashedPassword,
+          bio,
+          role: "listener",
+          status: "pending",
+        });
+        await listener.save();
+
+        return res.status(201).json({
+          message: "Listener registered. Awaiting admin approval.",
+        });
+      } catch (err) {
+        return handleMongooseError(err, res, "Email already exists");
+      }
+    })
+  );
+
+  // Listener login
+  app.post(
+    "/listener/login",
+    loginLimiter,
+    asyncHandler(async (req, res) => {
+      const body = isPlainObject(req.body) ? req.body : {};
+      const { email: rawEmail, password } = body;
+
+      if (typeof rawEmail !== "string" || typeof password !== "string") {
+        return res.status(400).json({ error: "All fields are required" });
+      }
+
+      const email = normalizeEmail(rawEmail);
+      if (!email || !password) {
+        return res.status(400).json({ error: "All fields are required" });
+      }
+
+      const listener = await Listener.findOne({ email });
+      const hashToCompare = listener ? listener.password : await getDummyHash();
+      const isPasswordValid = await bcrypt.compare(password, hashToCompare);
+
+      if (!listener || !isPasswordValid) {
+        return res.status(401).json({ error: "Invalid email or password" });
+      }
+
+      if (!listener.isActive) {
+        return res.status(403).json({
+          error: "Your account has been deactivated",
+        });
+      }
+
+      if (listener.status === "rejected") {
+        return res.status(403).json({
+          error: "Your listener application was not approved",
+        });
+      }
+
+      if (listener.status !== "approved") {
+        return res.status(403).json({
+          error: "Your account is not approved yet",
+        });
+      }
+
+      const token = signToken({
+        sub: String(listener._id),
+        email: listener.email,
+        fullname: listener.fullname,
+        role: listener.role,
+      });
+
       return res.status(200).json({
         message: "Login successful",
+        token,
         listener: {
           id: listener._id,
           fullname: listener.fullname,
           email: listener.email,
-          role: listener.role
-        }
+          role: listener.role,
+        },
       });
-    });
+    })
+  );
 
-  } catch (error) {
-    return res.status(500).json({ error: error.message });
-  }
-});
+  // 404 handler
+  app.use((req, res) => {
+    res.status(404).json({ error: "Route not found" });
+  });
 
+  // Global error handler
+  app.use((err, req, res, _next) => {
+    if (err?.type === "entity.parse.failed") {
+      return res.status(400).json({ error: "Invalid JSON payload" });
+    }
+    if (err?.type === "entity.too.large") {
+      return res.status(413).json({ error: "Payload too large" });
+    }
+    console.error("Unhandled server error:", err?.message || err);
+    return res.status(500).json({ error: "Internal server error" });
+  });
+
+  return app;
+};
+
+const app = createApp();
 
 export default app;

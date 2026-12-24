@@ -2,19 +2,22 @@ import mongoose from "mongoose";
 
 const userSchema = new mongoose.Schema({
   username: {
-    type: String, 
+    type: String,
     required: true,
-    lowercase: true, 
-    unique: true 
-    
+    trim: true,
+    lowercase: true,
+    minlength: 3,
+    maxlength: 30,
+    unique: true
   },
   password: { 
     type: String, 
     required: true 
   },
-  role: { 
-    type: String, 
-    default: "user" 
+  role: {
+    type: String,
+    enum: ["user"],
+    default: "user"
   },
   createdAt: { 
     type: Date, 

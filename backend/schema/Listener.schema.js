@@ -1,16 +1,20 @@
 import mongoose from "mongoose";
 
-const listnerSchema = new mongoose.Schema({
+const listenerSchema = new mongoose.Schema({
 
-    fullname : {
+    fullname: {
         type: String,
         required: true,
-        minlength: 3
+        trim: true,
+        minlength: 3,
+        maxlength: 100
     },
 
     email: {
         type: String,
         required: true,
+        trim: true,
+        lowercase: true,
         unique: true
     },
 
@@ -21,7 +25,8 @@ const listnerSchema = new mongoose.Schema({
 
     role: {
         type: String,
-        default: "Listener"
+        enum: ["listener"],
+        default: "listener"
     },
 
     status: {
@@ -53,4 +58,4 @@ const listnerSchema = new mongoose.Schema({
 });
 
 
-export default mongoose.model("Listener", listnerSchema);
+export default mongoose.model("Listener", listenerSchema);
