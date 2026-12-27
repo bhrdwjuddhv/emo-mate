@@ -8,7 +8,12 @@ import {
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from "recharts";
 import { useNavigate } from "react-router-dom";
 import { useEffect, useState } from "react";
-import { getStoredUser } from "../lib/api";
+import {
+  clearAuthSession,
+  getAuthenticatedUser,
+  getStoredToken,
+  getStoredUser,
+} from "../lib/api";
 
 const createRoomId = () =>
   typeof crypto !== "undefined" && crypto.randomUUID
@@ -30,12 +35,12 @@ const LISTENERS = [
 const UserDashboard = () => {
   const navigate = useNavigate();
 
-  const [username, setUsername] = useState(() => getStoredUser());
+  const [username, setUsername] = useState(() => getAuthenticatedUser());
   const [searchQuery, setSearchQuery] = useState("");
 
   useEffect(() => {
     const syncAuth = () => {
-      setUsername(getStoredUser());
+      setUsername(getAuthenticatedUser());
     };
     window.addEventListener("storage", syncAuth);
     window.addEventListener("auth-change", syncAuth);
@@ -47,6 +52,9 @@ const UserDashboard = () => {
 
   useEffect(() => {
     if (!username) {
+      if (getStoredUser() || getStoredToken()) {
+        clearAuthSession();
+      }
       navigate("/login", { replace: true });
     }
   }, [username, navigate]);

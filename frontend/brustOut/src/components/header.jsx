@@ -1,11 +1,11 @@
 import { Link, useNavigate } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
-import { clearAuthSession, getStoredUser } from "../lib/api";
+import { clearAuthSession, getAuthenticatedUser } from "../lib/api";
 import socket from "../socket/socket.jsx";
 
 export default function Header() {
   const navigate = useNavigate();
-  const [user, setUser] = useState(() => getStoredUser());
+  const [user, setUser] = useState(() => getAuthenticatedUser());
 
   const mobileJoinRef = useRef(null);
   const desktopJoinRef = useRef(null);
@@ -13,7 +13,7 @@ export default function Header() {
   // Sync user when localStorage changes (signup/login/logout)
   useEffect(() => {
     const syncUser = () => {
-      setUser(getStoredUser());
+      setUser(getAuthenticatedUser());
     };
 
     window.addEventListener("storage", syncUser);

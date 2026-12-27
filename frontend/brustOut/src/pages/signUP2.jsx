@@ -6,6 +6,7 @@ import {
   api,
   buildApiUrl,
   getApiErrorMessage,
+  getMissingTokenMessage,
   setAuthSession,
   validatePasswordInput,
   validateUsernameInput,
@@ -193,9 +194,14 @@ export default function SignUpPage() {
         );
       }
 
+      const token = res?.data?.token;
+      if (typeof token !== "string" || !token.trim()) {
+        throw new Error(getMissingTokenMessage());
+      }
+
       setAuthSession({
         username: savedUsername.trim(),
-        token: res?.data?.token,
+        token,
       });
 
       navigate("/user-home");

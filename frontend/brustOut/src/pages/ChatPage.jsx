@@ -143,7 +143,7 @@ export default function ChatRoomPage() {
     if (notifying) return;
     if (!getStoredToken()) {
       showNotice(
-        "Please sign in first to send a Telegram alert to listeners.",
+        "Session token missing. Please sign in again to send a Telegram alert.",
         "warning"
       );
       return;

@@ -45,12 +45,30 @@ export const getStoredUser = () => {
   }
 };
 
+const isJwtExpired = (token) => {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return false;
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
+    const payload = JSON.parse(atob(padded));
+    return typeof payload?.exp === "number" && Date.now() >= payload.exp * 1000;
+  } catch {
+    return false;
+  }
+};
+
 export const getStoredToken = () => {
   try {
     const value = localStorage.getItem(TOKEN_STORAGE_KEY);
     if (!value) return null;
     const trimmed = value.trim();
-    if (!trimmed || trimmed === "undefined" || trimmed === "null") {
+    if (
+      !trimmed ||
+      trimmed === "undefined" ||
+      trimmed === "null" ||
+      isJwtExpired(trimmed)
+    ) {
       localStorage.removeItem(TOKEN_STORAGE_KEY);
       return null;
     }
@@ -58,6 +76,18 @@ export const getStoredToken = () => {
   } catch {
     return null;
   }
+};
+
+export const getAuthenticatedUser = () => {
+  const user = getStoredUser();
+  const token = getStoredToken();
+  if (!user || !token) return null;
+  return user;
+};
+
+export const getMissingTokenMessage = () => {
+  const baseUrl = getApiBaseUrl() || window.location.origin;
+  return `Your backend (${baseUrl}) did not return a login token. Make sure VITE_API_URL in Vercel points to your latest Render backend, then redeploy Vercel.`;
 };
 
 export const setAuthSession = ({ username, token }) => {

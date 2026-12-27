@@ -5,6 +5,7 @@ import {
   api,
   buildApiUrl,
   getApiErrorMessage,
+  getMissingTokenMessage,
   setAuthSession,
 } from "../lib/api";
 
@@ -48,9 +49,14 @@ export default function Login() {
         );
       }
 
+      const token = res?.data?.token;
+      if (typeof token !== "string" || !token.trim()) {
+        throw new Error(getMissingTokenMessage());
+      }
+
       setAuthSession({
         username: loggedInUsername.trim(),
-        token: res?.data?.token,
+        token,
       });
 
       navigate("/user-home");
