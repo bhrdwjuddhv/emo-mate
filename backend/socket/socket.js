@@ -119,10 +119,38 @@ const initSocket = (io) => {
         return;
       }
 
+      const existingPeers = [];
+      if (room) {
+        for (const peerId of room) {
+          const peerSocket = io.sockets.sockets.get(peerId);
+          existingPeers.push({
+            socketId: peerId,
+            name: peerSocket?.data?.name || "Participant",
+          });
+        }
+      }
+
       socket.data.name = displayName;
       socket.join(roomId);
+
+      if (existingPeers.length > 0) {
+        socket.emit("room-peers", { roomId, peers: existingPeers });
+      }
+
       socket.to(roomId).emit("user-joined", {
         name: displayName,
+        socketId: socket.id,
+      });
+    });
+
+    // End call / session for both participants
+    socket.on("end-call", (payload) => {
+      if (!isPlainObject(payload)) return;
+      const roomId = getJoinedRoomId(socket, payload.roomId);
+      if (!roomId) return;
+
+      socket.to(roomId).emit("call-ended", {
+        name: socket.data.name || "Anonymous",
         socketId: socket.id,
       });
     });

@@ -62,9 +62,10 @@ const createFakeSocketHarness = () => {
   const middlewares = [];
   let connectionHandler = null;
   const rooms = new Map();
+  const socketMap = new Map();
 
   const io = {
-    sockets: { adapter: { rooms } },
+    sockets: { adapter: { rooms }, sockets: socketMap },
     use(fn) {
       middlewares.push(fn);
     },
@@ -124,6 +125,7 @@ const createFakeSocketHarness = () => {
       });
     }
 
+    socketMap.set(id, socket);
     connectionHandler(socket);
     return socket;
   };
@@ -812,6 +814,17 @@ describe("Socket.IO handlers", () => {
     // Join room (max 2 peers)
     s1.trigger("join-room", { roomId: "room-1", name: "Alice" });
     s2.trigger("join-room", { roomId: "room-1", name: "Bob" });
+    assert.deepEqual(s2.emitted, [
+      {
+        event: "room-peers",
+        args: [
+          {
+            roomId: "room-1",
+            peers: [{ socketId: "s1", name: "Alice" }],
+          },
+        ],
+      },
+    ]);
     s3.trigger("join-room", { roomId: "room-1", name: "Eve" });
     assert.deepEqual(s3.emitted, [{ event: "room-full", args: [{ roomId: "room-1" }] }]);
 
@@ -845,6 +858,16 @@ describe("Socket.IO handlers", () => {
       roomId: "room-1",
       event: "offer",
       args: [offer, "s1"],
+    });
+
+    // End call notifies the other participant (and non-members cannot emit it)
+    s3.trigger("end-call", { roomId: "room-1" });
+    assert.equal(s3.roomEmits.length, 0);
+    s1.trigger("end-call", { roomId: "room-1" });
+    assert.deepEqual(s1.roomEmits[3], {
+      roomId: "room-1",
+      event: "call-ended",
+      args: [{ name: "Alice", socketId: "s1" }],
     });
 
     // Disconnecting notifies peer

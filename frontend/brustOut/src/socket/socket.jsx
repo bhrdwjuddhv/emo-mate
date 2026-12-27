@@ -3,6 +3,11 @@ import { getSocketUrl, getStoredToken } from "../lib/api";
 
 const socket = io(getSocketUrl(), {
   autoConnect: false,
+  transports: ["websocket", "polling"],
+  reconnection: true,
+  reconnectionAttempts: 10,
+  reconnectionDelay: 1000,
+  timeout: 15000,
 });
 
 export const connectSocket = ({ inviteToken } = {}) => {

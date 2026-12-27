@@ -5,12 +5,16 @@ import {
   api,
   buildApiUrl,
   getApiErrorMessage,
+  getAuthenticatedUser,
   getAuthHeaders,
 } from "../lib/api";
 
 export default function FeedbackPage() {
   const location = useLocation();
-  const roomId = new URLSearchParams(location.search).get("room")?.trim() || "";
+  const params = new URLSearchParams(location.search);
+  const roomId = params.get("room")?.trim() || "";
+  const sessionEnded = params.get("ended") === "1";
+  const isSignedIn = Boolean(getAuthenticatedUser());
 
   const [rating, setRating] = useState(0);
   const [experience, setExperience] = useState("");
@@ -67,6 +71,11 @@ export default function FeedbackPage() {
     <div className="min-h-screen bg-[#020517] text-white px-4 py-10 sm:py-14">
       <div className="max-w-2xl mx-auto">
         <div className="text-center mb-8">
+          {sessionEnded && (
+            <p className="mb-3 inline-flex items-center rounded-full border border-[#5048e5]/40 bg-[#5048e5]/15 px-3 py-1 text-xs font-medium text-[#91c3fd]">
+              Session ended — thank you for connecting
+            </p>
+          )}
           <h1 className="text-2xl sm:text-3xl font-bold text-[#91c3fd] mb-2">
             Your experience matters to us
           </h1>
@@ -88,10 +97,10 @@ export default function FeedbackPage() {
                 Your reflection helps us keep EmoMate safe and supportive.
               </p>
               <Link
-                to="/user-home"
+                to={isSignedIn ? "/user-home" : "/"}
                 className="emomate-primary-btn inline-block px-6 py-2.5 rounded-xl text-sm font-semibold text-white"
               >
-                Back to Dashboard
+                {isSignedIn ? "Back to Dashboard" : "Back to Home"}
               </Link>
             </div>
           ) : (

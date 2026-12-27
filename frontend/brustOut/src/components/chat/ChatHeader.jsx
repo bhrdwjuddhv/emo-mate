@@ -16,7 +16,6 @@ import { Link, useNavigate } from "react-router-dom";
 
 export default function ChatHeader({
   listenerName = "Support Room",
-  roomId = "",
   statusText = "Waiting for listener",
   isConnected = false,
   inCall = false,
@@ -27,6 +26,7 @@ export default function ChatHeader({
   copied = false,
   onStartCall,
   onEndCall,
+  onEndSession,
   onToggleMute,
   onToggleCamera,
   onNotifyListener,
@@ -183,12 +183,14 @@ export default function ChatHeader({
           </>
         )}
 
-        <Link
-          to={`/feedback?room=${encodeURIComponent(roomId)}`}
-          className="hidden lg:inline-flex h-9 items-center rounded-lg border border-white/10 bg-[#020517] px-3 text-xs font-medium text-white/75 hover:border-[#91c3fd]/40 hover:text-white transition"
+        <button
+          type="button"
+          onClick={onEndSession}
+          className="inline-flex h-9 items-center rounded-lg border border-white/10 bg-[#020517] px-3 text-xs font-medium text-white/75 hover:border-[#91c3fd]/40 hover:text-white transition"
         >
-          End &amp; Rate
-        </Link>
+          <span className="sm:hidden">Rate</span>
+          <span className="hidden sm:inline">End &amp; Rate</span>
+        </button>
       </div>
     </header>
   );

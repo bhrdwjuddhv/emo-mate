@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useParams, useLocation } from "react-router-dom";
+import { useParams, useLocation, useNavigate } from "react-router-dom";
 import { Mic, Video } from "lucide-react";
 import socket, { connectSocket } from "../socket/socket.jsx";
 import { createPeerConnection } from "../lib/webrtc";
@@ -23,6 +23,7 @@ const formatTime = () =>
 export default function ChatRoomPage() {
   const { roomId } = useParams();
   const location = useLocation();
+  const navigate = useNavigate();
   const searchParams = new URLSearchParams(location.search);
   const queryName = searchParams.get("name")?.trim();
   const inviteToken = searchParams.get("invite")?.trim() || "";
@@ -49,14 +50,28 @@ export default function ChatRoomPage() {
   const localStreamRef = useRef(null);
   const remoteStreamRef = useRef(null);
   const messageCounterRef = useRef(0);
+  const isEndingRef = useRef(false);
+  const hadPeerJoinedRef = useRef(false);
+  const disconnectTimerRef = useRef(null);
 
   const showNotice = useCallback((text, tone = "info") => {
     setStatusNotice(text);
     setNoticeTone(tone);
   }, []);
 
+  const clearDisconnectTimer = useCallback(() => {
+    if (disconnectTimerRef.current) {
+      clearTimeout(disconnectTimerRef.current);
+      disconnectTimerRef.current = null;
+    }
+  }, []);
+
   const cleanupPeer = useCallback(() => {
+    clearDisconnectTimer();
     if (peerRef.current) {
+      peerRef.current.onconnectionstatechange = null;
+      peerRef.current.onicecandidate = null;
+      peerRef.current.ontrack = null;
       peerRef.current.close();
       peerRef.current = null;
     }
@@ -76,7 +91,25 @@ export default function ChatRoomPage() {
     setHasRemoteStream(false);
     setIsMuted(false);
     setIsCameraOff(false);
-  }, []);
+  }, [clearDisconnectTimer]);
+
+  const endSessionAndRate = useCallback(
+    ({ notifyPeer = true } = {}) => {
+      if (isEndingRef.current) return;
+      isEndingRef.current = true;
+      if (notifyPeer && socket.connected) {
+        socket.emit("end-call", { roomId });
+      }
+      if (socket.connected) {
+        socket.emit("leave-room", { roomId });
+      }
+      cleanupPeer();
+      navigate(`/feedback?room=${encodeURIComponent(roomId)}&ended=1`, {
+        replace: true,
+      });
+    },
+    [cleanupPeer, navigate, roomId]
+  );
 
   const createPeerWithMedia = useCallback(
     async ({ video = true } = {}) => {
@@ -114,20 +147,37 @@ export default function ChatRoomPage() {
       };
 
       peer.onconnectionstatechange = () => {
+        if (isEndingRef.current) return;
+
+        if (peer.connectionState === "connected") {
+          clearDisconnectTimer();
+          setStatusNotice("");
+          return;
+        }
+
         if (
           peer.connectionState === "failed" ||
           peer.connectionState === "disconnected"
         ) {
-          showNotice(
-            "Call connection weakened or disconnected. Check your network.",
-            "warning"
-          );
+          clearDisconnectTimer();
+          disconnectTimerRef.current = setTimeout(() => {
+            if (isEndingRef.current || !peerRef.current) return;
+            if (
+              peerRef.current.connectionState === "failed" ||
+              peerRef.current.connectionState === "disconnected"
+            ) {
+              showNotice(
+                "Call connection weakened. Checking network…",
+                "warning"
+              );
+            }
+          }, 2500);
         }
       };
 
       return peer;
     },
-    [cleanupPeer, roomId, showNotice]
+    [cleanupPeer, clearDisconnectTimer, roomId, showNotice]
   );
 
   useEffect(() => {
@@ -171,11 +221,37 @@ export default function ChatRoomPage() {
 
   // Socket.IO + WebRTC
   useEffect(() => {
+    isEndingRef.current = false;
+    hadPeerJoinedRef.current = false;
     const activeSocket = connectSocket({ inviteToken });
-    activeSocket.emit("join-room", { roomId, name });
+
+    const joinCurrentRoom = () => {
+      if (isEndingRef.current) return;
+      activeSocket.emit("join-room", { roomId, name });
+    };
+
+    const handleConnect = () => {
+      joinCurrentRoom();
+      setStatusNotice((current) =>
+        current.includes("Reconnecting") ? "" : current
+      );
+    };
+
+    const handleRoomPeers = (data) => {
+      const firstPeer = Array.isArray(data?.peers) ? data.peers[0] : null;
+      if (firstPeer?.name) {
+        hadPeerJoinedRef.current = true;
+        setPeerName(firstPeer.name);
+      }
+    };
+
+    if (activeSocket.connected) {
+      joinCurrentRoom();
+    }
 
     const handleUserJoined = async (data) => {
       const joinedName = data?.name || "Listener";
+      hadPeerJoinedRef.current = true;
       setPeerName(joinedName);
       showNotice(`${joinedName} joined the conversation.`, "success");
 
@@ -255,8 +331,18 @@ export default function ChatRoomPage() {
       showNotice(data?.error || "Unable to join this room.", "warning");
     };
 
+    const handleCallEnded = () => {
+      endSessionAndRate({ notifyPeer: false });
+    };
+
     const handleUserLeft = (data) => {
+      const wasActiveSession =
+        hadPeerJoinedRef.current || Boolean(peerRef.current || localStreamRef.current);
       setPeerName("");
+      if (wasActiveSession) {
+        endSessionAndRate({ notifyPeer: false });
+        return;
+      }
       showNotice(
         `${data?.name || "The other participant"} left the room.`,
         "info"
@@ -264,12 +350,17 @@ export default function ChatRoomPage() {
     };
 
     const handleConnectError = (err) => {
+      if (isEndingRef.current) return;
+      const msg = typeof err?.message === "string" ? err.message : "";
+      const isAuthError = /auth|token|invite/i.test(msg);
       showNotice(
-        err?.message || "Unable to connect to chat server.",
+        isAuthError ? msg : "Connection interrupted. Reconnecting…",
         "warning"
       );
     };
 
+    activeSocket.on("connect", handleConnect);
+    activeSocket.on("room-peers", handleRoomPeers);
     activeSocket.on("user-joined", handleUserJoined);
     activeSocket.on("receive-message", handleReceiveMessage);
     activeSocket.on("offer", handleOffer);
@@ -277,11 +368,16 @@ export default function ChatRoomPage() {
     activeSocket.on("ice-candidate", handleIceCandidate);
     activeSocket.on("room-full", handleRoomFull);
     activeSocket.on("room-error", handleRoomError);
+    activeSocket.on("call-ended", handleCallEnded);
     activeSocket.on("user-left", handleUserLeft);
     activeSocket.on("connect_error", handleConnectError);
 
     return () => {
-      activeSocket.emit("leave-room", { roomId });
+      if (!isEndingRef.current && activeSocket.connected) {
+        activeSocket.emit("leave-room", { roomId });
+      }
+      activeSocket.off("connect", handleConnect);
+      activeSocket.off("room-peers", handleRoomPeers);
       activeSocket.off("user-joined", handleUserJoined);
       activeSocket.off("receive-message", handleReceiveMessage);
       activeSocket.off("offer", handleOffer);
@@ -289,11 +385,20 @@ export default function ChatRoomPage() {
       activeSocket.off("ice-candidate", handleIceCandidate);
       activeSocket.off("room-full", handleRoomFull);
       activeSocket.off("room-error", handleRoomError);
+      activeSocket.off("call-ended", handleCallEnded);
       activeSocket.off("user-left", handleUserLeft);
       activeSocket.off("connect_error", handleConnectError);
       cleanupPeer();
     };
-  }, [roomId, name, inviteToken, createPeerWithMedia, cleanupPeer, showNotice]);
+  }, [
+    roomId,
+    name,
+    inviteToken,
+    createPeerWithMedia,
+    cleanupPeer,
+    endSessionAndRate,
+    showNotice,
+  ]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -407,7 +512,6 @@ export default function ChatRoomPage() {
     <div className="h-screen flex flex-col bg-[#020517] overflow-hidden">
       <ChatHeader
         listenerName={peerName || `Room: ${roomId}`}
-        roomId={roomId}
         statusText={statusText}
         isConnected={Boolean(peerName)}
         inCall={inCall}
@@ -417,7 +521,8 @@ export default function ChatRoomPage() {
         notifying={notifying}
         copied={copied}
         onStartCall={startCall}
-        onEndCall={cleanupPeer}
+        onEndCall={() => endSessionAndRate({ notifyPeer: true })}
+        onEndSession={() => endSessionAndRate({ notifyPeer: true })}
         onToggleMute={handleToggleMute}
         onToggleCamera={handleToggleCamera}
         onNotifyListener={notifyListener}
