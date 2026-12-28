@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useLocation, useNavigate } from "react-router-dom";
-import { Mic, Video } from "lucide-react";
+import { Bell, Mic, Video } from "lucide-react";
 import socket, { connectSocket } from "../socket/socket.jsx";
 import { createPeerConnection } from "../lib/webrtc";
 import {
@@ -17,6 +17,8 @@ import MessageBubble from "../components/chat/MessageBubble";
 import ChatInput from "../components/chat/ChatInput";
 import ReportModal from "../components/ReportModal";
 
+const WAIT_FALLBACK_SECONDS = 60;
+
 const formatTime = () =>
   new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
@@ -27,13 +29,19 @@ export default function ChatRoomPage() {
   const searchParams = new URLSearchParams(location.search);
   const queryName = searchParams.get("name")?.trim();
   const inviteToken = searchParams.get("invite")?.trim() || "";
+  const queryTopic = searchParams.get("topic")?.trim() || "";
+  const queryLang = searchParams.get("lang")?.trim() || "";
   const name = queryName || getStoredUser() || "Anonymous";
 
   const [message, setMessage] = useState("");
   const [messages, setMessages] = useState([]);
   const [statusNotice, setStatusNotice] = useState("");
-  const [noticeTone, setNoticeTone] = useState("info"); // "info" | "success" | "warning"
+  const [noticeTone, setNoticeTone] = useState("info");
   const [peerName, setPeerName] = useState("");
+  const [claimedByName, setClaimedByName] = useState("");
+  const [topic, setTopic] = useState(queryTopic);
+  const [language, setLanguage] = useState(queryLang);
+  const [waitSeconds, setWaitSeconds] = useState(0);
   const [inCall, setInCall] = useState(false);
   const [hasVideo, setHasVideo] = useState(true);
   const [hasRemoteStream, setHasRemoteStream] = useState(false);
@@ -80,12 +88,8 @@ export default function ChatRoomPage() {
       localStreamRef.current = null;
     }
     remoteStreamRef.current = null;
-    if (localVideoRef.current) {
-      localVideoRef.current.srcObject = null;
-    }
-    if (remoteVideoRef.current) {
-      remoteVideoRef.current.srcObject = null;
-    }
+    if (localVideoRef.current) localVideoRef.current.srcObject = null;
+    if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
     setInCall(false);
     setHasVideo(true);
     setHasRemoteStream(false);
@@ -110,6 +114,39 @@ export default function ChatRoomPage() {
     },
     [cleanupPeer, navigate, roomId]
   );
+
+  // Load room metadata (topic, language, claimed state) on mount
+  useEffect(() => {
+    let active = true;
+    const loadRoomStatus = async () => {
+      try {
+        const res = await api.get(
+          buildApiUrl(`/rooms/${encodeURIComponent(roomId)}/status`)
+        );
+        if (!active || !res?.data) return;
+        if (res.data.topic) setTopic((prev) => prev || res.data.topic);
+        if (res.data.language) setLanguage((prev) => prev || res.data.language);
+        if (res.data.status === "claimed" && res.data.claimedByName) {
+          setClaimedByName(res.data.claimedByName);
+        }
+      } catch {
+        // Non-blocking
+      }
+    };
+    loadRoomStatus();
+    return () => {
+      active = false;
+    };
+  }, [roomId]);
+
+  // 60-second waiting timer while no peer has joined and room is unclaimed
+  useEffect(() => {
+    if (peerName || claimedByName) return undefined;
+    const timer = setInterval(() => {
+      setWaitSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [peerName, claimedByName]);
 
   const createPeerWithMedia = useCallback(
     async ({ video = true } = {}) => {
@@ -166,10 +203,7 @@ export default function ChatRoomPage() {
               peerRef.current.connectionState === "failed" ||
               peerRef.current.connectionState === "disconnected"
             ) {
-              showNotice(
-                "Call connection weakened. Checking network…",
-                "warning"
-              );
+              showNotice("Call connection weakened. Checking network…", "warning");
             }
           }, 2500);
         }
@@ -204,20 +238,21 @@ export default function ChatRoomPage() {
 
     try {
       const url = buildApiUrl("/notifications/call-invite");
-      await api.post(url, { roomId }, { headers: getAuthHeaders() });
-      showNotice("Listener notified on Telegram with a signed join link.", "success");
+      await api.post(
+        url,
+        { roomId, topic, language },
+        { headers: getAuthHeaders() }
+      );
+      showNotice("Listener alerted on Telegram with a signed join link.", "success");
     } catch (err) {
       showNotice(
-        getApiErrorMessage(
-          err,
-          "Could not send Telegram notification right now."
-        ),
+        getApiErrorMessage(err, "Could not send Telegram notification right now."),
         "warning"
       );
     } finally {
       setNotifying(false);
     }
-  }, [notifying, roomId, showNotice]);
+  }, [notifying, roomId, topic, language, showNotice]);
 
   // Socket.IO + WebRTC
   useEffect(() => {
@@ -243,6 +278,12 @@ export default function ChatRoomPage() {
         hadPeerJoinedRef.current = true;
         setPeerName(firstPeer.name);
       }
+    };
+
+    const handleRoomClaimed = (data) => {
+      const listener = data?.listenerName || "A listener";
+      setClaimedByName(listener);
+      showNotice(`A listener is on the way — ${listener} claimed your room.`, "success");
     };
 
     if (activeSocket.connected) {
@@ -321,10 +362,7 @@ export default function ChatRoomPage() {
     };
 
     const handleRoomFull = () => {
-      showNotice(
-        "This room is already full (maximum 2 participants).",
-        "warning"
-      );
+      showNotice("This room is already full (maximum 2 participants).", "warning");
     };
 
     const handleRoomError = (data) => {
@@ -361,6 +399,7 @@ export default function ChatRoomPage() {
 
     activeSocket.on("connect", handleConnect);
     activeSocket.on("room-peers", handleRoomPeers);
+    activeSocket.on("room-claimed", handleRoomClaimed);
     activeSocket.on("user-joined", handleUserJoined);
     activeSocket.on("receive-message", handleReceiveMessage);
     activeSocket.on("offer", handleOffer);
@@ -378,6 +417,7 @@ export default function ChatRoomPage() {
       }
       activeSocket.off("connect", handleConnect);
       activeSocket.off("room-peers", handleRoomPeers);
+      activeSocket.off("room-claimed", handleRoomClaimed);
       activeSocket.off("user-joined", handleUserJoined);
       activeSocket.off("receive-message", handleReceiveMessage);
       activeSocket.off("offer", handleOffer);
@@ -477,14 +517,14 @@ export default function ChatRoomPage() {
           inviteUrl = res.data.joinUrl.trim();
         }
       } catch {
-        // Fallback to plain URL if backend invite route is unreachable
+        // Fallback to plain URL
       }
     }
 
     try {
       await navigator.clipboard.writeText(inviteUrl);
       setCopied(true);
-      showNotice("Invite link copied to clipboard.", "success");
+      showNotice("Signed invite link copied to clipboard.", "success");
       setTimeout(() => setCopied(false), 2000);
     } catch {
       showNotice(`Share this link: ${inviteUrl}`, "info");
@@ -493,10 +533,12 @@ export default function ChatRoomPage() {
 
   const noticeClasses =
     noticeTone === "success"
-      ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+      ? "bg-[#6ee7b7]/10 border-[#6ee7b7]/30 text-[#6ee7b7]"
       : noticeTone === "warning"
-      ? "bg-yellow-500/10 border-yellow-500/30 text-yellow-300"
-      : "bg-[#5048e5]/10 border-[#5048e5]/30 text-[#91c3fd]";
+      ? "bg-[#e6b88a]/10 border-[#e6b88a]/30 text-[#e6b88a]"
+      : "bg-[#7fb5a4]/10 border-[#7fb5a4]/30 text-[#7fb5a4]";
+
+  const isTimedOut = !peerName && !claimedByName && waitSeconds >= WAIT_FALLBACK_SECONDS;
 
   const statusText = inCall
     ? hasRemoteStream
@@ -506,14 +548,19 @@ export default function ChatRoomPage() {
       : "Calling — waiting for listener"
     : peerName
     ? `${peerName} is here`
-    : "Waiting for listener";
+    : claimedByName
+    ? `A listener is on the way (${claimedByName})`
+    : "Waiting for a listener";
 
   return (
-    <div className="h-screen flex flex-col bg-[#020517] overflow-hidden">
+    <div className="h-[100dvh] flex flex-col bg-[#0b0f10] overflow-hidden">
       <ChatHeader
-        listenerName={peerName || `Room: ${roomId}`}
+        listenerName={peerName || claimedByName || "Private Room"}
         statusText={statusText}
+        topic={topic}
+        language={language}
         isConnected={Boolean(peerName)}
+        isClaimed={Boolean(claimedByName)}
         inCall={inCall}
         hasVideo={hasVideo}
         isMuted={isMuted}
@@ -541,9 +588,9 @@ export default function ChatRoomPage() {
 
       {/* Call stage (only visible while a call is active) */}
       {inCall && (
-        <div className="border-b border-[#5048e5]/20 bg-[#070c1f] px-4 py-3">
+        <div className="border-b border-[rgba(232,224,210,0.08)] bg-[#0e1315] px-4 py-3">
           <div className="mx-auto grid max-w-4xl grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="relative aspect-video overflow-hidden rounded-xl border border-[#5048e5]/30 bg-[#0f1729] flex items-center justify-center">
+            <div className="relative aspect-video overflow-hidden rounded-2xl border border-[rgba(232,224,210,0.12)] bg-[#13191b] flex items-center justify-center">
               <video
                 ref={localVideoRef}
                 autoPlay
@@ -555,20 +602,20 @@ export default function ChatRoomPage() {
               />
               {(!hasVideo || isCameraOff) && (
                 <div className="flex flex-col items-center gap-2 text-center px-4">
-                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[#5048e5]/20 text-[#91c3fd]">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[#7fb5a4]/18 text-[#7fb5a4]">
                     <Mic className="h-5 w-5" />
                   </div>
-                  <p className="text-xs text-white/70">
+                  <p className="text-xs text-[#98a3a1]">
                     {hasVideo ? "Camera turned off" : "Voice-only call active"}
                   </p>
                 </div>
               )}
-              <span className="absolute bottom-2 left-2 rounded-md bg-black/60 px-2 py-0.5 text-[11px] text-white">
+              <span className="absolute bottom-2 left-2 rounded-lg bg-black/60 px-2 py-0.5 font-mono-label text-[11px] text-[#f2ede4]">
                 You ({name})
               </span>
             </div>
 
-            <div className="relative aspect-video overflow-hidden rounded-xl border border-[#5048e5]/30 bg-[#0f1729] flex items-center justify-center">
+            <div className="relative aspect-video overflow-hidden rounded-2xl border border-[rgba(232,224,210,0.12)] bg-[#13191b] flex items-center justify-center">
               <video
                 ref={remoteVideoRef}
                 autoPlay
@@ -579,22 +626,24 @@ export default function ChatRoomPage() {
               />
               {(!hasRemoteStream || !hasVideo) && (
                 <div className="flex flex-col items-center gap-2 text-center px-4">
-                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[#5048e5]/20 text-[#91c3fd]">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[#e6b88a]/18 text-[#e6b88a]">
                     {hasVideo ? (
                       <Video className="h-5 w-5" />
                     ) : (
                       <Mic className="h-5 w-5" />
                     )}
                   </div>
-                  <p className="text-xs text-white/70">
+                  <p className="text-xs text-[#98a3a1]">
                     {hasRemoteStream
                       ? `${peerName || "Listener"} is on audio`
+                      : claimedByName
+                      ? `${claimedByName} is joining the call…`
                       : "Waiting for listener to join the call…"}
                   </p>
                 </div>
               )}
               {hasRemoteStream && hasVideo && (
-                <span className="absolute bottom-2 left-2 rounded-md bg-black/60 px-2 py-0.5 text-[11px] text-white">
+                <span className="absolute bottom-2 left-2 rounded-lg bg-black/60 px-2 py-0.5 font-mono-label text-[11px] text-[#f2ede4]">
                   {peerName || "Listener"}
                 </span>
               )}
@@ -603,20 +652,77 @@ export default function ChatRoomPage() {
         </div>
       )}
 
-      {/* Chat messages */}
-      <div className="flex-1 overflow-y-auto px-4 py-4">
+      {/* Messages / Calm Waiting Sanctuary */}
+      <div className="flex-1 overflow-y-auto px-4 py-6">
         <div className="mx-auto max-w-4xl space-y-3">
           {messages.length === 0 ? (
-            <div className="my-16 text-center">
-              <p className="text-sm font-medium text-[#91c3fd]">
-                This is a safe, private space to share.
-              </p>
-              <p className="mt-1 text-xs text-white/55">
-                Start typing below, or click{" "}
-                <strong className="text-white/80">Voice</strong> /{" "}
-                <strong className="text-white/80">Start Call</strong> to alert a
-                listener on Telegram.
-              </p>
+            <div className="my-12 flex flex-col items-center text-center px-4">
+              {!peerName && (
+                <div className="relative mb-6 flex h-24 w-24 items-center justify-center">
+                  <span
+                    className={`breathing-ring absolute inset-0 rounded-full ${
+                      claimedByName
+                        ? "bg-[#6ee7b7]/20 border border-[#6ee7b7]/40"
+                        : "bg-[#7fb5a4]/15 border border-[#7fb5a4]/35"
+                    }`}
+                  />
+                  <span className="font-mono-label text-xs text-[#f2ede4]">
+                    {claimedByName ? "Claimed" : `${waitSeconds}s`}
+                  </span>
+                </div>
+              )}
+
+              {claimedByName && !peerName ? (
+                <>
+                  <p className="font-display text-2xl text-[#6ee7b7]">
+                    A listener is on the way
+                  </p>
+                  <p className="mt-2 max-w-md text-sm text-[#98a3a1]">
+                    {claimedByName} accepted your room and should appear in just
+                    a moment. Feel free to start writing what’s on your mind.
+                  </p>
+                </>
+              ) : isTimedOut ? (
+                <>
+                  <p className="font-display text-2xl text-[#e6b88a]">
+                    Listeners are busy right now
+                  </p>
+                  <p className="mt-2 max-w-md text-sm text-[#98a3a1]">
+                    No one has claimed your room yet—leave an anonymous message
+                    or send another gentle alert to on-duty listeners.
+                  </p>
+                  <div className="mt-5 flex flex-wrap justify-center gap-3">
+                    <button
+                      type="button"
+                      onClick={notifyListener}
+                      disabled={notifying}
+                      className="emomate-primary-btn inline-flex items-center gap-1.5 rounded-full px-5 py-2.5 text-xs"
+                    >
+                      <Bell className="h-3.5 w-3.5" />
+                      {notifying ? "Alerting…" : "Notify listeners again"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigate("/user-home")}
+                      className="sanctuary-ghost-btn rounded-full px-5 py-2.5 text-xs"
+                    >
+                      Back to dashboard
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p className="font-display text-2xl text-[#f2ede4]">
+                    This is a safe, private space.
+                  </p>
+                  <p className="mt-2 max-w-md text-sm text-[#98a3a1]">
+                    Take a slow breath. Start typing whenever you&apos;re ready,
+                    or tap <strong className="text-[#f2ede4]">Voice</strong> /{" "}
+                    <strong className="text-[#f2ede4]">Video</strong> to alert a
+                    listener right away.
+                  </p>
+                </>
+              )}
             </div>
           ) : (
             messages.map((msg) => (
@@ -631,7 +737,6 @@ export default function ChatRoomPage() {
         </div>
       </div>
 
-      {/* Input */}
       <ChatInput
         value={message}
         onChange={(e) => setMessage(e.target.value)}

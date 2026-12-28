@@ -1,60 +1,20 @@
 import { Link } from "react-router-dom";
 
-function Error404() {
+export default function Error404() {
   return (
-    <div className="flex flex-col justify-center items-center py-12">
-      <div>
-        <svg
-          width="600"
-          height="300"
-          viewBox="0 0 600 300"
-          xmlns="http://www.w3.org/2000/svg"
-          className="max-w-full h-auto"
-        >
-          <defs>
-            <linearGradient id="grad" x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop offset="0%" stopColor="#5048e5" />
-              <stop offset="100%" stopColor="#91c3fd" />
-            </linearGradient>
-          </defs>
-
-          <rect width="100%" height="100%" fill="#020517" />
-
-          <text
-            x="50%"
-            y="50%"
-            textAnchor="middle"
-            dominantBaseline="middle"
-            fontSize="140"
-            fontWeight="800"
-            fontFamily="Arial, Helvetica, sans-serif"
-            fill="url(#grad)"
-            letterSpacing="10"
-          >
-            404
-          </text>
-
-          <text
-            x="50%"
-            y="72%"
-            textAnchor="middle"
-            fontSize="20"
-            fontFamily="Arial, Helvetica, sans-serif"
-            fill="#cbd5f5"
-            opacity="0.9"
-          >
-            Page Not Found
-          </text>
-        </svg>
-      </div>
+    <div className="min-h-[calc(100vh-12rem)] flex flex-col justify-center items-center px-4 py-16 text-center">
+      <p className="sanctuary-eyebrow mb-3">Lost in the quiet</p>
+      <h1 className="font-display text-7xl sm:text-8xl text-[#f2ede4]">404</h1>
+      <p className="mt-3 max-w-md text-sm sm:text-base text-[#98a3a1]">
+        This page doesn&apos;t exist—or it may have moved. You can head back to
+        the main sanctuary anytime.
+      </p>
       <Link
         to="/"
-        className="rounded-4xl bg-[#5048e5] py-2 px-4 text-white hover:bg-linear-to-r ease-in duration-200 hover:shadow-lg hover:shadow-[#5048e5]/50 hover:scale-105 to-[#91c3fd] from-[#5048e5]"
+        className="emomate-primary-btn mt-8 rounded-full px-7 py-3 text-sm"
       >
-        &#8592; Back to Home
+        ← Back to Home
       </Link>
     </div>
   );
 }
-
-export default Error404;

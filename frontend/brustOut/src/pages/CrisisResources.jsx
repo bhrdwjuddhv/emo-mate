@@ -44,20 +44,22 @@ const HELPLINES = [
 
 export default function CrisisResources() {
   return (
-    <div className="min-h-screen bg-[#020517] px-4 py-12 text-white">
+    <div className="min-h-[calc(100vh-5rem)] px-4 py-12">
       <div className="mx-auto max-w-4xl space-y-8">
-        <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-6">
-          <div className="flex items-start gap-3">
-            <ShieldAlert className="mt-0.5 h-6 w-6 shrink-0 text-red-400" />
+        <div className="rounded-3xl border border-[#f28482]/35 bg-[#f28482]/10 p-7">
+          <div className="flex items-start gap-3.5">
+            <ShieldAlert className="mt-1 h-6 w-6 shrink-0 text-[#f28482]" />
             <div>
-              <h1 className="text-2xl sm:text-3xl font-bold text-white">
+              <p className="sanctuary-eyebrow text-[#f28482] mb-1">
+                24/7 emergency care
+              </p>
+              <h1 className="font-display text-3xl sm:text-4xl text-[#f2ede4]">
                 Immediate Crisis Resources
               </h1>
-              <p className="mt-2 text-sm sm:text-base text-white/80">
-                EmoMate is for peer emotional support—it is not emergency care
-                or medical treatment. If you or someone around you is in
-                immediate danger, please call your local emergency number or a
-                24/7 helpline below right away.
+              <p className="mt-2 text-sm sm:text-base text-[#f2ede4]/80 leading-relaxed">
+                EmoMate is peer emotional support—not emergency care or medical
+                treatment. If you or someone nearby is in immediate danger,
+                please call a 24/7 helpline below right away.
               </p>
             </div>
           </div>
@@ -65,29 +67,26 @@ export default function CrisisResources() {
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           {HELPLINES.map((line) => (
-            <div
-              key={line.name}
-              className="rounded-2xl border border-[#5048e5]/25 bg-[#0f1729] p-6"
-            >
-              <p className="text-xs font-medium uppercase tracking-wide text-[#91c3fd]/80">
+            <div key={line.name} className="sanctuary-card p-6">
+              <p className="font-mono-label text-[10px] uppercase tracking-wider text-[#e6b88a]">
                 {line.region}
               </p>
-              <h2 className="mt-1 text-lg font-semibold text-white">
+              <h2 className="mt-1.5 font-display text-xl text-[#f2ede4]">
                 {line.name}
               </h2>
-              <p className="mt-1 text-xs text-white/60">{line.hours}</p>
+              <p className="mt-1 text-xs text-[#98a3a1]">{line.hours}</p>
 
               <div className="mt-4 flex flex-wrap gap-2">
                 {line.contacts.map((contact) => (
                   <a
                     key={contact.label}
                     href={contact.href}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#5048e5]/40 bg-[#5048e5]/15 px-3.5 py-2 text-sm font-medium text-[#91c3fd] hover:bg-[#5048e5]/30 hover:text-white transition"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[#7fb5a4]/40 bg-[#7fb5a4]/12 px-4 py-2 text-sm font-medium text-[#7fb5a4] hover:bg-[#7fb5a4]/25 hover:text-[#f2ede4] transition"
                   >
                     {contact.type === "phone" ? (
-                      <Phone className="h-4 w-4" />
+                      <Phone className="h-3.5 w-3.5" />
                     ) : (
-                      <Mail className="h-4 w-4" />
+                      <Mail className="h-3.5 w-3.5" />
                     )}
                     {contact.label}
                   </a>
@@ -97,21 +96,21 @@ export default function CrisisResources() {
           ))}
         </div>
 
-        <div className="rounded-2xl border border-[#5048e5]/20 bg-[#0f1729] p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+        <div className="sanctuary-card p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3">
-            <HeartHandshake className="mt-0.5 h-5 w-5 shrink-0 text-[#91c3fd]" />
+            <HeartHandshake className="mt-0.5 h-5 w-5 shrink-0 text-[#7fb5a4]" />
             <div>
-              <p className="text-sm font-semibold text-white">
+              <p className="text-sm font-semibold text-[#f2ede4]">
                 Not in an emergency, just need someone to listen?
               </p>
-              <p className="text-xs text-white/65">
+              <p className="text-xs text-[#98a3a1]">
                 Start an anonymous, judgment-free conversation on EmoMate.
               </p>
             </div>
           </div>
           <Link
             to="/signup"
-            className="emomate-primary-btn shrink-0 rounded-xl px-5 py-2.5 text-sm font-semibold text-white"
+            className="emomate-primary-btn shrink-0 rounded-full px-5 py-2.5 text-sm"
           >
             Talk Anonymously
           </Link>

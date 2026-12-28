@@ -59,71 +59,66 @@ export default function FeedbackPage() {
       await api.post(url, payload, { headers: getAuthHeaders() });
       setSubmitted(true);
     } catch (err) {
-      setError(
-        getApiErrorMessage(err, "Unable to submit feedback right now.")
-      );
+      setError(getApiErrorMessage(err, "Unable to submit feedback right now."));
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-[#020517] text-white px-4 py-10 sm:py-14">
+    <div className="min-h-[calc(100vh-5rem)] px-4 py-12 sm:py-16">
       <div className="max-w-2xl mx-auto">
         <div className="text-center mb-8">
           {sessionEnded && (
-            <p className="mb-3 inline-flex items-center rounded-full border border-[#5048e5]/40 bg-[#5048e5]/15 px-3 py-1 text-xs font-medium text-[#91c3fd]">
+            <p className="mb-3 inline-flex items-center rounded-full border border-[#7fb5a4]/35 bg-[#7fb5a4]/12 px-3.5 py-1 font-mono-label text-[11px] text-[#7fb5a4]">
               Session ended — thank you for connecting
             </p>
           )}
-          <h1 className="text-2xl sm:text-3xl font-bold text-[#91c3fd] mb-2">
-            Your experience matters to us
+          <h1 className="font-display text-3xl sm:text-4xl text-[#f2ede4] mb-2">
+            How did that session feel?
           </h1>
-          <p className="text-white/65 text-sm sm:text-base">
-            Thank you for taking a moment to share your thoughts.
+          <p className="text-[#98a3a1] text-sm sm:text-base">
+            Your reflection stays private and helps keep EmoMate gentle and safe.
           </p>
         </div>
 
-        <form
-          onSubmit={handleSubmit}
-          className="bg-[#0f1729] rounded-2xl p-6 sm:p-8 shadow-xl border border-[#5048e5]/20"
-        >
+        <form onSubmit={handleSubmit} className="sanctuary-card p-6 sm:p-9">
           {submitted ? (
             <div className="py-10 text-center space-y-4">
-              <p className="text-xl font-semibold text-[#91c3fd]">
-                Thank you for sharing your feedback
+              <p className="font-display text-2xl text-[#7fb5a4]">
+                Thank you for sharing
               </p>
-              <p className="text-sm text-white/70">
-                Your reflection helps us keep EmoMate safe and supportive.
+              <p className="text-sm text-[#98a3a1]">
+                Take good care of yourself today. Whenever you need to talk, a
+                quiet room is here.
               </p>
               <Link
                 to={isSignedIn ? "/user-home" : "/"}
-                className="emomate-primary-btn inline-block px-6 py-2.5 rounded-xl text-sm font-semibold text-white"
+                className="emomate-primary-btn inline-block px-7 py-2.5 rounded-full text-sm"
               >
                 {isSignedIn ? "Back to Dashboard" : "Back to Home"}
               </Link>
             </div>
           ) : (
             <>
-              {/* Rating */}
               <div className="mb-7">
-                <p className="mb-3 text-sm text-[#91c3fd]/85 font-medium">
+                <p className="sanctuary-eyebrow mb-3 text-center">
                   Rate your session
                 </p>
-                <div className="flex flex-wrap gap-2 justify-start sm:justify-center">
+                <div className="flex flex-wrap gap-2 justify-center">
                   {[1, 2, 3, 4, 5].map((star) => (
                     <button
                       key={star}
                       onClick={() => setRating(star)}
                       type="button"
                       aria-label={`Rate ${star} out of 5`}
-                      className="p-1.5 rounded-lg hover:bg-[#5048e5]/15 transition"
+                      className="p-2 rounded-xl hover:bg-[#e6b88a]/12 transition"
                     >
                       <Star
                         className={`w-8 h-8 transition ${
                           star <= rating
-                            ? "fill-[#91c3fd] text-[#91c3fd]"
-                            : "text-slate-600"
+                            ? "fill-[#e6b88a] text-[#e6b88a]"
+                            : "text-[#334043]"
                         }`}
                       />
                     </button>
@@ -131,9 +126,8 @@ export default function FeedbackPage() {
                 </div>
               </div>
 
-              {/* Experience */}
               <div className="mb-7">
-                <p className="mb-3 text-sm text-[#91c3fd]/85 font-medium">
+                <p className="mb-3 text-xs font-medium text-[#98a3a1]">
                   Overall experience on EmoMate
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -142,10 +136,10 @@ export default function FeedbackPage() {
                       key={opt}
                       type="button"
                       onClick={() => setExperience(opt)}
-                      className={`px-4 py-3 rounded-xl border text-sm sm:text-base transition ${
+                      className={`px-4 py-3 rounded-xl border text-sm transition ${
                         experience === opt
-                          ? "bg-[#5048e5]/25 border-[#5048e5] text-[#91c3fd]"
-                          : "bg-[#020517] border-white/10 text-white/80 hover:border-[#5048e5]/50"
+                          ? "bg-[#7fb5a4]/18 border-[#7fb5a4] text-[#f2ede4]"
+                          : "bg-[#0e1315] border-[rgba(232,224,210,0.12)] text-[#98a3a1] hover:border-[#7fb5a4]/45"
                       }`}
                     >
                       {opt}
@@ -154,22 +148,21 @@ export default function FeedbackPage() {
                 </div>
               </div>
 
-              {/* Feeling */}
               <div className="mb-7">
-                <p className="mb-3 text-sm text-[#91c3fd]/85 font-medium">
-                  Did you feel better after the session?
+                <p className="mb-3 text-xs font-medium text-[#98a3a1]">
+                  Did you feel lighter after talking?
                 </p>
-                <div className="flex flex-col gap-3">
+                <div className="flex flex-col gap-2.5">
                   {["Yes, much better", "A little better", "No change"].map(
                     (opt) => (
                       <button
                         key={opt}
                         type="button"
                         onClick={() => setFeeling(opt)}
-                        className={`px-4 py-3 rounded-xl border text-left text-sm sm:text-base transition ${
+                        className={`px-4 py-3 rounded-xl border text-left text-sm transition ${
                           feeling === opt
-                            ? "bg-[#5048e5]/25 border-[#5048e5] text-[#91c3fd]"
-                            : "bg-[#020517] border-white/10 text-white/80 hover:border-[#5048e5]/50"
+                            ? "bg-[#e6b88a]/18 border-[#e6b88a] text-[#f2ede4]"
+                            : "bg-[#0e1315] border-[rgba(232,224,210,0.12)] text-[#98a3a1] hover:border-[#e6b88a]/45"
                         }`}
                       >
                         {opt}
@@ -179,10 +172,9 @@ export default function FeedbackPage() {
                 </div>
               </div>
 
-              {/* Liked most */}
               <div className="mb-7">
-                <p className="mb-3 text-sm text-[#91c3fd]/85 font-medium">
-                  What did you like about the listener?
+                <p className="mb-3 text-xs font-medium text-[#98a3a1]">
+                  What helped most?
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {[
@@ -195,10 +187,10 @@ export default function FeedbackPage() {
                       key={opt}
                       type="button"
                       onClick={() => handleLikedMostToggle(opt)}
-                      className={`px-4 py-3 rounded-xl border text-left text-sm sm:text-base transition ${
+                      className={`px-4 py-3 rounded-xl border text-left text-sm transition ${
                         likedMost.includes(opt)
-                          ? "bg-[#5048e5]/25 border-[#5048e5] text-[#91c3fd]"
-                          : "bg-[#020517] border-white/10 text-white/80 hover:border-[#5048e5]/50"
+                          ? "bg-[#7fb5a4]/18 border-[#7fb5a4] text-[#f2ede4]"
+                          : "bg-[#0e1315] border-[rgba(232,224,210,0.12)] text-[#98a3a1] hover:border-[#7fb5a4]/45"
                       }`}
                     >
                       {opt}
@@ -207,28 +199,27 @@ export default function FeedbackPage() {
                 </div>
               </div>
 
-              {/* Thoughts */}
               <div className="mb-6">
                 <label
                   htmlFor="feedback-thoughts"
-                  className="mb-3 block text-sm text-[#91c3fd]/85 font-medium"
+                  className="mb-2 block text-xs font-medium text-[#98a3a1]"
                 >
-                  Anything else you&apos;d like to share?
+                  Anything else you&apos;d like to share? (optional)
                 </label>
                 <textarea
                   id="feedback-thoughts"
                   value={thoughts}
                   onChange={(e) => setThoughts(e.target.value)}
                   rows={4}
-                  placeholder="Your thoughts are safe here…"
-                  className="w-full bg-[#020517] border border-[#5048e5]/30 rounded-xl px-4 py-3 text-sm sm:text-base text-white placeholder:text-[#91c3fd]/40 focus:border-[#91c3fd] focus:ring-2 focus:ring-[#5048e5]/30 outline-none"
+                  placeholder="Your reflection stays safe here…"
+                  className="sanctuary-input w-full px-4 py-3 text-sm"
                 />
               </div>
 
               {error && (
                 <p
                   role="alert"
-                  className="mb-4 rounded-lg border border-yellow-500/40 bg-yellow-500/10 px-3 py-2 text-xs text-yellow-200"
+                  className="mb-4 rounded-xl border border-[#e6b88a]/40 bg-[#e6b88a]/10 px-3.5 py-2.5 text-xs text-[#e6b88a]"
                 >
                   {error}
                 </p>
@@ -237,7 +228,7 @@ export default function FeedbackPage() {
               <button
                 type="submit"
                 disabled={submitting}
-                className="emomate-primary-btn w-full py-3.5 rounded-xl font-semibold text-sm sm:text-base"
+                className="emomate-primary-btn w-full py-3.5 rounded-full text-sm"
               >
                 {submitting ? "Submitting…" : "Submit Feedback"}
               </button>

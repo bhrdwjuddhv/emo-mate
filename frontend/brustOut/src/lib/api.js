@@ -2,10 +2,24 @@ import axios from "axios";
 
 const USER_STORAGE_KEY = "emomate_user";
 const TOKEN_STORAGE_KEY = "emomate_token";
+const ROLE_STORAGE_KEY = "emomate_role";
+const LISTENER_STORAGE_KEY = "emomate_listener";
+const ADMIN_KEY_SESSION_KEY = "emomate_admin_key";
 
 export const USERNAME_PATTERN = /^[a-zA-Z0-9_-]{3,30}$/;
 export const MIN_PASSWORD_LENGTH = 6;
 export const MAX_PASSWORD_BYTES = 72;
+
+export const SUPPORT_TOPICS = [
+  "Breakup",
+  "Anxiety",
+  "Career stress",
+  "Loneliness",
+  "Family pressure",
+  "Just vent",
+];
+
+export const SUPPORT_LANGUAGES = ["English", "Hindi", "Hinglish", "Marathi"];
 
 export const getApiBaseUrl = () => {
   const configured =
@@ -41,6 +55,27 @@ export const getStoredUser = () => {
     }
     return trimmed;
   } catch {
+    return null;
+  }
+};
+
+export const getStoredRole = () => {
+  try {
+    const value = localStorage.getItem(ROLE_STORAGE_KEY);
+    if (value === "listener" || value === "user") return value;
+    return getStoredUser() ? "user" : null;
+  } catch {
+    return null;
+  }
+};
+
+export const getStoredListener = () => {
+  try {
+    const raw = localStorage.getItem(LISTENER_STORAGE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    localStorage.removeItem(LISTENER_STORAGE_KEY);
     return null;
   }
 };
@@ -85,13 +120,22 @@ export const getAuthenticatedUser = () => {
   return user;
 };
 
-export const getMissingTokenMessage = () => {
-  const baseUrl = getApiBaseUrl() || window.location.origin;
-  return `Your backend (${baseUrl}) did not return a login token. Make sure VITE_API_URL in Vercel points to your latest Render backend, then redeploy Vercel.`;
+export const getAuthenticatedListener = () => {
+  const role = getStoredRole();
+  const listener = getStoredListener();
+  const token = getStoredToken();
+  if (role !== "listener" || !listener || !token) return null;
+  return listener;
 };
 
-export const setAuthSession = ({ username, token }) => {
+export const setAuthSession = ({ username, token, role = "user", listener }) => {
   localStorage.setItem(USER_STORAGE_KEY, username);
+  localStorage.setItem(ROLE_STORAGE_KEY, role);
+  if (listener) {
+    localStorage.setItem(LISTENER_STORAGE_KEY, JSON.stringify(listener));
+  } else {
+    localStorage.removeItem(LISTENER_STORAGE_KEY);
+  }
   if (typeof token === "string" && token.trim()) {
     localStorage.setItem(TOKEN_STORAGE_KEY, token.trim());
   } else {
@@ -103,7 +147,35 @@ export const setAuthSession = ({ username, token }) => {
 export const clearAuthSession = () => {
   localStorage.removeItem(USER_STORAGE_KEY);
   localStorage.removeItem(TOKEN_STORAGE_KEY);
+  localStorage.removeItem(ROLE_STORAGE_KEY);
+  localStorage.removeItem(LISTENER_STORAGE_KEY);
   window.dispatchEvent(new Event("auth-change"));
+};
+
+export const getAdminKey = () => {
+  try {
+    return sessionStorage.getItem(ADMIN_KEY_SESSION_KEY) || "";
+  } catch {
+    return "";
+  }
+};
+
+export const setAdminKey = (key) => {
+  sessionStorage.setItem(ADMIN_KEY_SESSION_KEY, key.trim());
+};
+
+export const clearAdminKey = () => {
+  sessionStorage.removeItem(ADMIN_KEY_SESSION_KEY);
+};
+
+export const getAdminHeaders = () => {
+  const key = getAdminKey();
+  return key ? { "x-admin-key": key } : {};
+};
+
+export const getMissingTokenMessage = () => {
+  const baseUrl = getApiBaseUrl() || window.location.origin;
+  return `Your backend (${baseUrl}) did not return a login token. Make sure VITE_API_URL in Vercel points to your latest Render backend, then redeploy Vercel.`;
 };
 
 export const validateUsernameInput = (rawUsername) => {

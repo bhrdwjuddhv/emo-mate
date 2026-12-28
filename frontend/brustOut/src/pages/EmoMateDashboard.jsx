@@ -1,203 +1,398 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
-  Search,
-  ChevronDown,
   Clock,
-  PlayCircle,
-  PieChart as PieIcon,
+  Globe,
+  LogOut,
+  MessageCircle,
+  RefreshCw,
 } from "lucide-react";
-import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from "recharts";
+import {
+  api,
+  buildApiUrl,
+  clearAuthSession,
+  getApiErrorMessage,
+  getAuthenticatedListener,
+  getAuthHeaders,
+  setAuthSession,
+  getStoredToken,
+} from "../lib/api";
+import socket, { connectSocket } from "../socket/socket.jsx";
 
-const PIE_DATA = [
-  { name: "Resolved", value: 52, color: "#5048e5" },
-  { name: "Ongoing", value: 18, color: "#91c3fd" },
-  { name: "Pending", value: 12, color: "#475569" },
+const AVAILABILITY_OPTIONS = [
+  { key: "online", label: "Online", dot: "bg-[#6ee7b7]" },
+  { key: "busy", label: "Busy", dot: "bg-[#e6b88a]" },
+  { key: "offline", label: "Offline", dot: "bg-[#64748b]" },
 ];
 
-const RECENT_USERS = [1042, 2042, 3042, 4042];
+const formatWait = (createdAt) => {
+  if (!createdAt) return "just now";
+  const mins = Math.max(0, Math.floor((Date.now() - new Date(createdAt).getTime()) / 60000));
+  if (mins < 1) return "just now";
+  return `${mins}m ago`;
+};
 
-const EmoMateDashboard = () => {
+export default function EmoMateDashboard() {
   const navigate = useNavigate();
-  const [searchQuery, setSearchQuery] = useState("");
+  const [listener, setListener] = useState(() => getAuthenticatedListener());
+  const [availability, setAvailability] = useState(
+    () => getAuthenticatedListener()?.availability || "offline"
+  );
+  const [requests, setRequests] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [claimingId, setClaimingId] = useState("");
+  const [error, setError] = useState("");
 
-  const query = searchQuery.trim().toLowerCase();
-  const filteredUsers = query
-    ? RECENT_USERS.filter((id) => `user #${id}`.includes(query))
-    : RECENT_USERS;
+  useEffect(() => {
+    if (!listener) {
+      navigate("/listener-login", { replace: true });
+    }
+  }, [listener, navigate]);
+
+  const fetchDashboardData = useCallback(async () => {
+    try {
+      const [meRes, reqRes] = await Promise.all([
+        api.get(buildApiUrl("/listener/me"), { headers: getAuthHeaders() }),
+        api.get(buildApiUrl("/rooms/requests"), { headers: getAuthHeaders() }),
+      ]);
+
+      const freshListener = meRes?.data?.listener;
+      if (freshListener) {
+        setListener(freshListener);
+        setAvailability(freshListener.availability || "offline");
+        const token = getStoredToken();
+        if (token) {
+          setAuthSession({
+            username: freshListener.fullname,
+            token,
+            role: "listener",
+            listener: freshListener,
+          });
+        }
+      }
+
+      setRequests(Array.isArray(reqRes?.data?.requests) ? reqRes.data.requests : []);
+      setError("");
+    } catch (err) {
+      if (err?.response?.status === 401 || err?.response?.status === 403) {
+        clearAuthSession();
+        navigate("/listener-login", { replace: true });
+        return;
+      }
+      setError(getApiErrorMessage(err, "Could not load waiting requests."));
+    } finally {
+      setLoading(false);
+    }
+  }, [navigate]);
+
+  useEffect(() => {
+    if (!listener) return;
+    fetchDashboardData();
+
+    const activeSocket = connectSocket();
+    const joinLobby = () => activeSocket.emit("join-listeners-lobby");
+    if (activeSocket.connected) joinLobby();
+
+    const handleUpdated = () => {
+      fetchDashboardData();
+    };
+
+    activeSocket.on("connect", joinLobby);
+    activeSocket.on("room-request-updated", handleUpdated);
+
+    const poll = setInterval(fetchDashboardData, 15000);
+
+    return () => {
+      clearInterval(poll);
+      activeSocket.emit("leave-listeners-lobby");
+      activeSocket.off("connect", joinLobby);
+      activeSocket.off("room-request-updated", handleUpdated);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [Boolean(listener), fetchDashboardData]);
+
+  const handleAvailabilityChange = async (nextStatus) => {
+    if (updatingStatus || nextStatus === availability) return;
+    setUpdatingStatus(true);
+    setError("");
+
+    try {
+      const res = await api.patch(
+        buildApiUrl("/listener/availability"),
+        { availability: nextStatus },
+        { headers: getAuthHeaders() }
+      );
+      setAvailability(res?.data?.availability || nextStatus);
+      if (res?.data?.listener) setListener(res.data.listener);
+    } catch (err) {
+      setError(getApiErrorMessage(err, "Could not update availability."));
+    } finally {
+      setUpdatingStatus(false);
+    }
+  };
+
+  const handleClaimRoom = async (roomId) => {
+    if (claimingId) return;
+    setClaimingId(roomId);
+    setError("");
+
+    try {
+      const res = await api.post(
+        buildApiUrl(`/rooms/${encodeURIComponent(roomId)}/claim`),
+        {},
+        { headers: getAuthHeaders() }
+      );
+      const inviteToken = res?.data?.inviteToken || "";
+      const req = res?.data?.request;
+      const params = new URLSearchParams({
+        name: listener?.fullname || "Listener",
+      });
+      if (inviteToken) params.set("invite", inviteToken);
+      if (req?.topic) params.set("topic", req.topic);
+      if (req?.language) params.set("lang", req.language);
+      navigate(`/room/${encodeURIComponent(roomId)}?${params.toString()}`);
+    } catch (err) {
+      setError(getApiErrorMessage(err, "Could not claim this room."));
+      fetchDashboardData();
+    } finally {
+      setClaimingId("");
+    }
+  };
+
+  const handleLogout = () => {
+    if (socket.connected) socket.disconnect();
+    clearAuthSession();
+    navigate("/");
+  };
+
+  if (!listener) return null;
+
+  const waitingRequests = requests.filter((r) => r.status === "waiting");
+  const claimedByMe = requests.filter((r) => r.status === "claimed");
 
   return (
-    <div className="min-h-screen bg-[#020517] text-slate-200 px-4 sm:px-6 py-6">
-      <div className="mx-auto max-w-6xl">
-        <nav className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-[#0f1729] border border-[#5048e5]/20 p-4 rounded-2xl mb-8">
-          <div className="flex items-center gap-3">
+    <div className="min-h-screen px-4 sm:px-6 py-8">
+      <div className="mx-auto max-w-6xl space-y-8">
+        {/* Top bar */}
+        <header className="sanctuary-card flex flex-col md:flex-row md:items-center justify-between gap-4 p-5">
+          <div className="flex items-center gap-3.5">
             <button
               type="button"
               onClick={() => navigate("/")}
-              aria-label="Go to home"
-              className="w-9 h-9 shrink-0 rounded-lg overflow-hidden border border-[#5048e5]/40 p-0 bg-transparent"
+              className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#7fb5a4]/35 bg-[#0e1315] overflow-hidden"
             >
-              <img
-                src="/icon2.png"
-                alt="EmoMate"
-                className="w-full h-full object-cover"
-              />
+              <img src="/icon2.png" alt="EmoMate" className="h-7 w-7 object-contain" />
             </button>
-            <span className="text-lg sm:text-xl font-bold text-white">
-              Listeners
-            </span>
-          </div>
-
-          <div className="relative w-full sm:max-w-xs">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
-            <input
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full bg-[#020517] border border-[#5048e5]/25 rounded-xl py-2 pl-10 pr-4 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#5048e5]/40"
-              placeholder="Search users or sessions…"
-            />
-          </div>
-
-          <div className="hidden sm:flex items-center gap-3 bg-[#020517] border border-[#5048e5]/25 px-3 py-1.5 rounded-full">
-            <div className="relative">
-              <div className="w-8 h-8 rounded-full overflow-hidden bg-slate-700">
-                <img
-                  src="/avatar.webp"
-                  alt="Listener"
-                  className="w-full h-full object-cover"
-                />
-              </div>
-              <span className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-emerald-400 border-2 border-[#0f1729] rounded-full" />
+            <div>
+              <p className="sanctuary-eyebrow">Listener Desk</p>
+              <h1 className="font-display text-2xl text-[#f2ede4]">
+                Welcome, {listener.fullname}
+              </h1>
             </div>
-            <span className="text-sm text-white">Listener</span>
-            <ChevronDown className="w-4 h-4 text-slate-400" />
           </div>
-        </nav>
+
+          <div className="flex flex-wrap items-center gap-3">
+            {/* Availability toggle */}
+            <div className="inline-flex rounded-full border border-[rgba(232,224,210,0.14)] bg-[#0e1315] p-1">
+              {AVAILABILITY_OPTIONS.map((opt) => {
+                const active = availability === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    disabled={updatingStatus}
+                    onClick={() => handleAvailabilityChange(opt.key)}
+                    className={`flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
+                      active
+                        ? "bg-[#1c2427] text-[#f2ede4] border border-[#7fb5a4]/40"
+                        : "text-[#98a3a1] hover:text-[#f2ede4]"
+                    }`}
+                  >
+                    <span className={`h-2 w-2 rounded-full ${opt.dot}`} />
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="sanctuary-ghost-btn flex items-center gap-1.5 rounded-full px-4 py-2 text-xs"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Logout
+            </button>
+          </div>
+        </header>
+
+        {error && (
+          <p
+            role="alert"
+            className="rounded-2xl border border-[#f28482]/40 bg-[#f28482]/10 px-4 py-3 text-sm text-[#f28482]"
+          >
+            {error}
+          </p>
+        )}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-8 space-y-6">
-            <section className="bg-[#0f1729] border border-[#5048e5]/20 rounded-3xl p-5 sm:p-6">
-              <h3 className="flex items-center gap-2 mb-4 text-lg font-semibold text-white">
-                <Clock className="w-5 h-5 text-[#91c3fd]" />
-                People you helped recently
-              </h3>
-
-              {filteredUsers.length === 0 ? (
-                <p className="py-6 text-center text-sm text-slate-400">
-                  No users match &ldquo;{searchQuery}&rdquo;.
+          {/* Waiting requests */}
+          <section className="lg:col-span-8 space-y-5">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="font-display text-2xl text-[#f2ede4]">
+                  Waiting rooms ({waitingRequests.length})
+                </h2>
+                <p className="text-xs text-[#98a3a1]">
+                  Updates live when someone picks a topic and opens a room
                 </p>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                  {filteredUsers.map((id) => (
-                    <div
-                      key={id}
-                      className="bg-[#020517] border border-[#5048e5]/20 p-4 rounded-2xl hover:border-[#5048e5]/60 transition"
-                    >
-                      <div className="w-11 h-11 bg-[#5048e5]/20 border border-[#5048e5]/40 text-[#91c3fd] rounded-full mb-3 flex items-center justify-center text-xs font-semibold">
-                        #{String(id).slice(-2)}
+              </div>
+              <button
+                type="button"
+                onClick={fetchDashboardData}
+                className="sanctuary-ghost-btn flex items-center gap-1.5 rounded-full px-4 py-2 text-xs"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+                Refresh
+              </button>
+            </div>
+
+            {waitingRequests.length === 0 ? (
+              <div className="sanctuary-card p-10 text-center space-y-2">
+                <MessageCircle className="mx-auto h-6 w-6 text-[#7fb5a4]" />
+                <p className="font-display text-xl text-[#f2ede4]">
+                  All quiet right now
+                </p>
+                <p className="text-sm text-[#98a3a1]">
+                  {availability === "online"
+                    ? "You're online—new requests will appear here immediately."
+                    : "Switch your status to Online so users know you're available."}
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {waitingRequests.map((req) => (
+                  <div key={req.roomId} className="sanctuary-card p-5 flex flex-col justify-between gap-4">
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="font-mono-label text-sm text-[#f2ede4]">
+                            {req.callerName}
+                          </p>
+                          <p className="mt-1 inline-flex items-center gap-1 text-xs text-[#98a3a1]">
+                            <Clock className="h-3 w-3" />
+                            Waiting {formatWait(req.createdAt)}
+                          </p>
+                        </div>
+                        <span className="h-2.5 w-2.5 rounded-full bg-[#e6b88a] animate-pulse" />
                       </div>
 
-                      <p className="text-sm font-medium text-white">
-                        User #{id}
-                      </p>
+                      <div className="flex flex-wrap gap-2 text-xs">
+                        <span className="rounded-full border border-[#e6b88a]/40 bg-[#e6b88a]/12 px-2.5 py-0.5 text-[#e6b88a]">
+                          {req.topic || "Just vent"}
+                        </span>
+                        <span className="inline-flex items-center gap-1 rounded-full border border-[#7fb5a4]/35 bg-[#7fb5a4]/12 px-2.5 py-0.5 text-[#7fb5a4]">
+                          <Globe className="h-3 w-3" />
+                          {req.language || "English"}
+                        </span>
+                      </div>
+                    </div>
 
-                      <p className="text-xs text-slate-400 mb-3">
-                        Session completed
-                      </p>
+                    <button
+                      type="button"
+                      disabled={claimingId === req.roomId}
+                      onClick={() => handleClaimRoom(req.roomId)}
+                      className="emomate-primary-btn w-full rounded-full py-2.5 text-sm"
+                    >
+                      {claimingId === req.roomId ? "Claiming…" : "Accept & Join"}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
 
+            {claimedByMe.length > 0 && (
+              <div className="space-y-3 pt-4">
+                <h3 className="font-display text-lg text-[#f2ede4]">
+                  Your claimed rooms
+                </h3>
+                <div className="space-y-2.5">
+                  {claimedByMe.map((req) => (
+                    <div
+                      key={req.roomId}
+                      className="sanctuary-card flex flex-wrap items-center justify-between gap-3 px-5 py-3.5"
+                    >
+                      <div className="text-sm">
+                        <span className="font-mono-label text-[#f2ede4]">
+                          {req.callerName}
+                        </span>
+                        <span className="ml-2 text-xs text-[#98a3a1]">
+                          {req.topic} • {req.language}
+                        </span>
+                      </div>
                       <button
                         type="button"
-                        onClick={() =>
-                          navigate(`/room/session-${id}?name=Listener`)
-                        }
-                        className="emomate-primary-btn w-full px-3 py-2 rounded-xl text-xs font-medium"
+                        onClick={() => handleClaimRoom(req.roomId)}
+                        className="sanctuary-ghost-btn rounded-full px-4 py-1.5 text-xs"
                       >
-                        Open room →
+                        Rejoin room →
                       </button>
                     </div>
                   ))}
                 </div>
-              )}
-            </section>
+              </div>
+            )}
+          </section>
 
-            <section className="bg-linear-to-r from-[#0f1729] to-[#2e2982] border border-[#5048e5]/30 rounded-3xl p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          {/* Listener Profile Summary */}
+          <aside className="lg:col-span-4 space-y-5">
+            <div className="sanctuary-card p-6 space-y-5">
               <div>
-                <p className="text-[#91c3fd] font-bold uppercase tracking-wide text-sm">
-                  Upcoming Sessions
+                <p className="sanctuary-eyebrow mb-1">Your profile</p>
+                <p className="font-display text-xl text-[#f2ede4]">
+                  {listener.fullname}
                 </p>
-                <p className="text-sm text-white/70 mt-1">
-                  People waiting to connect with you
-                </p>
+                <p className="text-xs text-[#98a3a1] mt-0.5">{listener.email}</p>
               </div>
 
-              <div className="flex items-center gap-5">
-                <span className="text-4xl font-black text-white">7</span>
-                <button
-                  type="button"
-                  onClick={() => navigate("/room/queue-next?name=Listener")}
-                  className="emomate-primary-btn flex items-center gap-2 px-5 py-3 rounded-xl text-sm font-semibold"
-                >
-                  <PlayCircle className="w-4 h-4" />
-                  Join next
-                </button>
-              </div>
-            </section>
-
-            <p className="text-xs text-white/45">
-              Preview metrics shown above are sample placeholders until live
-              session tracking is connected.
-            </p>
-          </div>
-
-          <aside className="lg:col-span-4">
-            <div className="bg-[#0f1729] border border-[#5048e5]/20 rounded-3xl p-6">
-              <h3 className="flex items-center gap-2 mb-6 text-lg font-semibold text-white">
-                <PieIcon className="w-5 h-5 text-[#91c3fd]" />
-                Your Session Analytics
-              </h3>
-
-              <div className="h-56">
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={PIE_DATA}
-                      innerRadius={55}
-                      outerRadius={80}
-                      dataKey="value"
-                    >
-                      {PIE_DATA.map((item) => (
-                        <Cell key={item.name} fill={item.color} />
-                      ))}
-                    </Pie>
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: "#0f1729",
-                        border: "1px solid rgba(80, 72, 229, 0.35)",
-                        borderRadius: "10px",
-                        color: "#fff",
-                      }}
-                    />
-                  </PieChart>
-                </ResponsiveContainer>
-              </div>
-
-              <div className="flex justify-center gap-4 mt-4 text-xs text-white/75">
-                {PIE_DATA.map((item) => (
-                  <div key={item.name} className="flex items-center gap-1.5">
-                    <span
-                      className="w-2.5 h-2.5 rounded-full"
-                      style={{ backgroundColor: item.color }}
-                    />
-                    {item.name}
+              <div className="border-t border-[rgba(232,224,210,0.08)] pt-4 space-y-3 text-xs">
+                <div>
+                  <span className="font-mono-label uppercase text-[#98a3a1]">
+                    Languages
+                  </span>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {(listener.languages?.length ? listener.languages : ["Not set"]).map(
+                      (lang) => (
+                        <span
+                          key={lang}
+                          className="rounded-full border border-[#7fb5a4]/30 bg-[#7fb5a4]/10 px-2.5 py-0.5 text-[#7fb5a4]"
+                        >
+                          {lang}
+                        </span>
+                      )
+                    )}
                   </div>
-                ))}
-              </div>
+                </div>
 
-              <div className="grid grid-cols-2 gap-3 mt-6">
-                <Stat label="Helped today" value="12" />
-                <Stat label="Total chats" value="52" />
-                <Stat label="Listening now" value="18" />
-                <Stat label="Avg rating" value="4.8" />
+                <div>
+                  <span className="font-mono-label uppercase text-[#98a3a1]">
+                    Comfort topics
+                  </span>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {(listener.comfortAreas?.length
+                      ? listener.comfortAreas
+                      : ["General listening"]
+                    ).map((topic) => (
+                      <span
+                        key={topic}
+                        className="rounded-full border border-[rgba(232,224,210,0.14)] bg-[#0e1315] px-2.5 py-0.5 text-[#f2ede4]/85"
+                      >
+                        {topic}
+                      </span>
+                    ))}
+                  </div>
+                </div>
               </div>
             </div>
           </aside>
@@ -205,15 +400,4 @@ const EmoMateDashboard = () => {
       </div>
     </div>
   );
-};
-
-const Stat = ({ label, value }) => (
-  <div className="bg-[#020517] border border-[#5048e5]/20 p-4 rounded-2xl">
-    <p className="text-[10px] uppercase text-slate-400 font-bold tracking-wide">
-      {label}
-    </p>
-    <p className="text-xl font-bold text-white mt-1">{value}</p>
-  </div>
-);
-
-export default EmoMateDashboard;
+}

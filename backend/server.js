@@ -16,6 +16,7 @@ const io = new Server(server, {
   },
 });
 
+app.set("io", io);
 initSocket(io);
 
 const PORT = Number(process.env.PORT) || 5000;

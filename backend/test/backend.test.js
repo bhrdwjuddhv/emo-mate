@@ -7,6 +7,7 @@ import User from "../schema/User.schema.js";
 import Listener from "../schema/Listener.schema.js";
 import Feedback from "../schema/Feedback.schema.js";
 import Report from "../schema/Report.schema.js";
+import RoomRequest from "../schema/RoomRequest.schema.js";
 import { createApp } from "../config/app.js";
 import initSocket from "../socket/socket.js";
 import {
@@ -736,6 +737,164 @@ describe("HTTP routes", () => {
     assert.equal(goodReport.status, 201);
     assert.equal(goodReport.body.reportId, "507f1f77bcf86cd799439044");
   });
+
+  test("listener onboarding, availability, room request/claim, and admin endpoints work cleanly", async (t) => {
+    const savedAdminKey = process.env.ADMIN_KEY;
+    try {
+      const { server, baseUrl } = await startTestServer();
+      servers.push(server);
+
+      // Onboarding rejects under-18 & missing ethicsAccepted
+      const underage = await jsonFetch(`${baseUrl}/listener/signup`, {
+        method: "POST",
+        body: JSON.stringify({
+          fullname: "Young Applicant",
+          email: "young@example.com",
+          password: "password123",
+          age: 16,
+          languages: ["English"],
+          ethicsAccepted: true,
+        }),
+      });
+      assert.equal(underage.status, 400);
+
+      const noEthics = await jsonFetch(`${baseUrl}/listener/signup`, {
+        method: "POST",
+        body: JSON.stringify({
+          fullname: "No Ethics",
+          email: "noethics@example.com",
+          password: "password123",
+          age: 22,
+          languages: ["Hindi"],
+          ethicsAccepted: false,
+        }),
+      });
+      assert.equal(noEthics.status, 400);
+
+      // Online summary (public aggregate only)
+      t.mock.method(Listener, "find", async () => [
+        { availability: "online", languages: ["Hindi", "English"] },
+        { availability: "busy", languages: ["Marathi"] },
+      ]);
+      const summary = await jsonFetch(`${baseUrl}/listeners/online-summary`);
+      assert.equal(summary.status, 200);
+      assert.equal(summary.body.onlineCount, 1);
+      assert.equal(summary.body.busyCount, 1);
+      assert.deepEqual(summary.body.languages, ["Hindi", "English"]);
+
+      // Role guard: regular user cannot toggle listener availability
+      const userToken = signToken({
+        sub: "507f1f77bcf86cd799439011",
+        username: "quietriver",
+        role: "user",
+      });
+      const forbidden = await jsonFetch(`${baseUrl}/listener/availability`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${userToken}` },
+        body: JSON.stringify({ availability: "online" }),
+      });
+      assert.equal(forbidden.status, 403);
+
+      // Listener can toggle availability
+      const listenerToken = signToken({
+        sub: "507f1f77bcf86cd799439022",
+        fullname: "Ananya",
+        email: "ananya@example.com",
+        role: "listener",
+      });
+      t.mock.method(Listener, "findByIdAndUpdate", () => ({
+        select: async () => ({
+          _id: "507f1f77bcf86cd799439022",
+          fullname: "Ananya",
+          email: "ananya@example.com",
+          role: "listener",
+          status: "approved",
+          availability: "online",
+          isActive: true,
+        }),
+      }));
+      const avail = await jsonFetch(`${baseUrl}/listener/availability`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${listenerToken}` },
+        body: JSON.stringify({ availability: "online" }),
+      });
+      assert.equal(avail.status, 200);
+      assert.equal(avail.body.availability, "online");
+
+      // User creates room request, listener claims atomically
+      t.mock.method(RoomRequest, "findOneAndUpdate", async (_filter, update) => {
+        if (update.status === "waiting") {
+          return {
+            roomId: "room-claim-1",
+            callerName: "quietriver",
+            topic: "Anxiety",
+            language: "Hinglish",
+            status: "waiting",
+          };
+        }
+        return {
+          roomId: "room-claim-1",
+          callerName: "quietriver",
+          topic: "Anxiety",
+          language: "Hinglish",
+          status: "claimed",
+          claimedByName: "Ananya",
+        };
+      });
+
+      const createdReq = await jsonFetch(`${baseUrl}/rooms/request`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${userToken}` },
+        body: JSON.stringify({
+          roomId: "room-claim-1",
+          topic: "Anxiety",
+          language: "Hinglish",
+        }),
+      });
+      assert.equal(createdReq.status, 201);
+
+      const claimed = await jsonFetch(`${baseUrl}/rooms/room-claim-1/claim`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${listenerToken}` },
+      });
+      assert.equal(claimed.status, 200);
+      assert.equal(claimed.body.claimed, true);
+      assert.equal(
+        verifyRoomInviteToken(claimed.body.inviteToken).roomId,
+        "room-claim-1"
+      );
+
+      // Admin key checks: 503 when unset, 401 when wrong, 200 when valid
+      delete process.env.ADMIN_KEY;
+      assert.equal(
+        (await jsonFetch(`${baseUrl}/admin/verify`, { method: "POST" })).status,
+        503
+      );
+
+      process.env.ADMIN_KEY = "super-secret-admin-key-123456";
+      assert.equal(
+        (
+          await jsonFetch(`${baseUrl}/admin/verify`, {
+            method: "POST",
+            headers: { "x-admin-key": "wrong" },
+          })
+        ).status,
+        401
+      );
+      assert.equal(
+        (
+          await jsonFetch(`${baseUrl}/admin/verify`, {
+            method: "POST",
+            headers: { "x-admin-key": "super-secret-admin-key-123456" },
+          })
+        ).status,
+        200
+      );
+    } finally {
+      if (savedAdminKey === undefined) delete process.env.ADMIN_KEY;
+      else process.env.ADMIN_KEY = savedAdminKey;
+    }
+  });
 });
 
 describe("Telegram utility", () => {
@@ -920,5 +1079,25 @@ describe("Socket.IO handlers", () => {
     assert.equal(listenerSocket.rooms.has("room-invite-1"), true);
     listenerSocket.trigger("send-message", { roomId: "room-invite-1", message: "Here to listen" });
     assert.equal(listenerSocket.roomEmits[1].args[0].name, "Listener");
+
+    // Listeners lobby requires role === "listener"
+    delete process.env.REQUIRE_SOCKET_AUTH;
+    const regularUserSocket = await connectSocket("s5", {
+      auth: { token: signToken({ sub: "u2", username: "moon", role: "user" }) },
+    });
+    regularUserSocket.trigger("join-listeners-lobby");
+    assert.equal(regularUserSocket.rooms.has("listeners-lobby"), false);
+
+    const listenerLobbySocket = await connectSocket("s6", {
+      auth: {
+        token: signToken({
+          sub: "l1",
+          fullname: "Ananya",
+          role: "listener",
+        }),
+      },
+    });
+    listenerLobbySocket.trigger("join-listeners-lobby");
+    assert.equal(listenerLobbySocket.rooms.has("listeners-lobby"), true);
   });
 });

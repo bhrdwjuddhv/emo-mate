@@ -1,44 +1,27 @@
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import {
-  CheckCircle2,
-  Clock,
-  Globe,
-  MessageSquare,
-  Phone,
-  Star,
-} from "lucide-react";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { CheckCircle2, Clock, Globe, MessageSquare, Phone } from "lucide-react";
+import { Link } from "react-router-dom";
 
-const listenerData = {
-  name: "Sarah Johnson",
+const listenerSample = {
+  name: "Verified Listener",
   avatar: "https://avatars.githubusercontent.com/u/193432954?v=4",
-  role: "Verified Listener",
-  tagline:
-    "Compassionate listener here to support you through life's challenges",
-  yearsOfExperience: 5,
-  rating: 4.9,
-  totalSessions: 1240,
+  role: "Peer Listener",
+  tagline: "Sample profile — live listener directory connects to approved MongoDB accounts.",
   languages: ["English", "Hindi", "Hinglish"],
   availability: {
     days: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"],
-    timeSlots: "9:00 AM - 6:00 PM",
+    timeSlots: "Evenings & late nights",
   },
-  modes: ["Chat", "Call"],
+  modes: ["Chat", "Voice"],
   areasOfComfort: [
     "Anxiety",
-    "Stress",
+    "Career stress",
     "Loneliness",
-    "Depression",
-    "Relationship Issues",
-    "Work-Life Balance",
+    "Breakup",
+    "Family pressure",
+    "Just vent",
   ],
   about:
     "I create a safe, non-judgmental space where you can openly share your thoughts and feelings. My approach is based on empathy, patience, and active listening.",
@@ -46,64 +29,52 @@ const listenerData = {
 
 export default function ListenerProfile() {
   return (
-    <div className="min-h-screen bg-[#020517] px-4 py-10">
-      <div className="mx-auto max-w-4xl">
-        <Card className="mb-6 border-none bg-[#0f1729] shadow-lg">
-          <div className="bg-linear-to-r from-[#5048e5]/20 via-[#91c3fd]/10 to-transparent p-8">
-            <div className="flex flex-col items-center gap-6 md:flex-row">
-              <Avatar className="h-28 w-28 border-4 border-[#5048e5] shadow-xl">
-                <AvatarImage src={listenerData.avatar} />
-                <AvatarFallback className="bg-[#5048e5] text-white text-xl">
-                  SJ
-                </AvatarFallback>
-              </Avatar>
+    <div className="min-h-[calc(100vh-5rem)] px-4 py-10">
+      <div className="mx-auto max-w-4xl space-y-6">
+        <Card className="sanctuary-card border-[rgba(232,224,210,0.1)] p-8">
+          <div className="flex flex-col items-center gap-6 md:flex-row">
+            <Avatar className="h-24 w-24 border-2 border-[#7fb5a4]">
+              <AvatarImage src={listenerSample.avatar} alt={listenerSample.name} />
+              <AvatarFallback className="bg-[#1c2427] text-[#e6b88a] text-xl">
+                VL
+              </AvatarFallback>
+            </Avatar>
 
-              <div className="flex-1 text-center md:text-left">
-                <div className="mb-2 flex flex-col gap-2 md:flex-col md:items-center">
-                  <h1 className="text-3xl lg:self-start font-bold text-white">
-                    {listenerData.name}
-                  </h1>
-                  <Badge className="flex w-fit items-center gap-1 self-center md:self-start bg-[#5048e5] text-white px-3 py-1">
-                    <CheckCircle2 className="h-4 w-4" />
-                    {listenerData.role}
-                  </Badge>
-                </div>
-
-                <p className="mb-4 text-[#91c3fd]/80">{listenerData.tagline}</p>
-
-                <div className="flex flex-wrap justify-center gap-4 text-sm text-gray-300 md:justify-start">
-                  <div className="flex items-center gap-1">
-                    <Star className="h-4 w-4 text-[#91c3fd]" />
-                    <span className="font-semibold">{listenerData.rating}</span>
-                  </div>
-                  <span>{listenerData.totalSessions} sessions</span>
-                  <span>{listenerData.yearsOfExperience} years experience</span>
-                </div>
+            <div className="flex-1 text-center md:text-left">
+              <div className="mb-2 flex flex-col gap-2 md:items-start items-center">
+                <h1 className="font-display text-3xl text-[#f2ede4]">
+                  {listenerSample.name}
+                </h1>
+                <Badge className="flex w-fit items-center gap-1 bg-[#7fb5a4]/18 border border-[#7fb5a4]/40 text-[#7fb5a4] px-3 py-1">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  {listenerSample.role}
+                </Badge>
               </div>
+              <p className="text-sm text-[#98a3a1]">{listenerSample.tagline}</p>
             </div>
           </div>
         </Card>
 
-        <div className="grid gap-6 md:grid-cols-2">
-          <Card className="border-none bg-[#0f1729] shadow-md">
+        <div className="grid gap-5 md:grid-cols-2">
+          <Card className="sanctuary-card border-[rgba(232,224,210,0.1)]">
             <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-white">
-                <Globe className="h-5 w-5 text-[#91c3fd]" />
-                Basic Information
+              <CardTitle className="flex items-center gap-2 font-display text-xl text-[#f2ede4]">
+                <Globe className="h-5 w-5 text-[#7fb5a4]" />
+                Details
               </CardTitle>
-              <CardDescription className="text-gray-400">
-                Languages & availability
+              <CardDescription className="text-[#98a3a1]">
+                Languages &amp; availability
               </CardDescription>
             </CardHeader>
 
-            <CardContent className="space-y-4 text-gray-300">
+            <CardContent className="space-y-4 text-sm text-[#98a3a1]">
               <div>
-                <h4 className="font-semibold text-white">Languages</h4>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {listenerData.languages.map((lang) => (
+                <h4 className="font-medium text-[#f2ede4] mb-2">Languages</h4>
+                <div className="flex flex-wrap gap-2">
+                  {listenerSample.languages.map((lang) => (
                     <Badge
                       key={lang}
-                      className="border border-[#91c3fd]/40 bg-transparent text-[#91c3fd]"
+                      className="border border-[#7fb5a4]/35 bg-[#7fb5a4]/12 text-[#7fb5a4]"
                     >
                       {lang}
                     </Badge>
@@ -112,25 +83,21 @@ export default function ListenerProfile() {
               </div>
 
               <div>
-                <h4 className="flex items-center gap-2 font-semibold text-white">
-                  <Clock className="h-4 w-4" />
+                <h4 className="flex items-center gap-2 font-medium text-[#f2ede4] mb-1">
+                  <Clock className="h-4 w-4 text-[#e6b88a]" />
                   Availability
                 </h4>
-                <p className="text-gray-400">
-                  {listenerData.availability.days.join(", ")}
-                </p>
-                <p className="font-medium text-gray-200">
-                  {listenerData.availability.timeSlots}
-                </p>
+                <p>{listenerSample.availability.days.join(", ")}</p>
+                <p className="text-[#f2ede4]/85">{listenerSample.availability.timeSlots}</p>
               </div>
 
               <div>
-                <h4 className="font-semibold text-white">Mode</h4>
-                <div className="mt-2 flex gap-2">
-                  {listenerData.modes.map((mode) => (
+                <h4 className="font-medium text-[#f2ede4] mb-2">Modes</h4>
+                <div className="flex gap-2">
+                  {listenerSample.modes.map((mode) => (
                     <Badge
                       key={mode}
-                      className="flex gap-1 bg-[#5048e5] text-white"
+                      className="flex gap-1 bg-[#1c2427] border border-[rgba(232,224,210,0.14)] text-[#f2ede4]"
                     >
                       {mode === "Chat" ? (
                         <MessageSquare size={14} />
@@ -145,17 +112,22 @@ export default function ListenerProfile() {
             </CardContent>
           </Card>
 
-          <Card className="border-none bg-[#0f1729] shadow-md">
+          <Card className="sanctuary-card border-[rgba(232,224,210,0.1)]">
             <CardHeader>
-              <CardTitle className="text-white">Areas of Comfort</CardTitle>
-              <CardDescription className="text-gray-400">
-                Topics I can support you with
+              <CardTitle className="font-display text-xl text-[#f2ede4]">
+                Comfort Topics
+              </CardTitle>
+              <CardDescription className="text-[#98a3a1]">
+                Areas supported
               </CardDescription>
             </CardHeader>
 
             <CardContent className="flex flex-wrap gap-2">
-              {listenerData.areasOfComfort.map((area) => (
-                <Badge key={area} className="bg-[#91c3fd]/20 text-[#91c3fd]">
+              {listenerSample.areasOfComfort.map((area) => (
+                <Badge
+                  key={area}
+                  className="border border-[#e6b88a]/35 bg-[#e6b88a]/12 text-[#e6b88a]"
+                >
                   {area}
                 </Badge>
               ))}
@@ -163,28 +135,30 @@ export default function ListenerProfile() {
           </Card>
         </div>
 
-        <Card className="mt-6 border-none bg-[#0f1729] shadow-md">
+        <Card className="sanctuary-card border-[rgba(232,224,210,0.1)]">
           <CardHeader>
-            <CardTitle className="text-white">About Me</CardTitle>
-            <CardDescription className="text-gray-400">
-              Listening style & approach
-            </CardDescription>
+            <CardTitle className="font-display text-xl text-[#f2ede4]">
+              Approach
+            </CardTitle>
           </CardHeader>
           <CardContent>
-            <p className="leading-relaxed text-gray-300">
-              {listenerData.about}
+            <p className="leading-relaxed text-sm text-[#98a3a1]">
+              {listenerSample.about}
             </p>
           </CardContent>
         </Card>
 
-        <div className="mt-8 rounded-lg bg-linear-to-r from-[#5048e5]/30 to-[#91c3fd]/20 p-6 text-center">
-          <h3 className="text-2xl font-semibold text-white">Ready to talk?</h3>
-          <p className="mt-2 text-gray-300">
-            Start a listening session with {listenerData.name.split(" ")[0]}
+        <div className="sanctuary-card p-8 text-center space-y-3">
+          <h3 className="font-display text-2xl text-[#f2ede4]">Ready to talk?</h3>
+          <p className="text-sm text-[#98a3a1]">
+            Pick your mood and language to open a private room.
           </p>
-          <Button className="mt-4 bg-[#5048e5] text-white hover:bg-[#4038d9]">
-            Start Listening Session
-          </Button>
+          <Link
+            to="/user-home"
+            className="emomate-primary-btn mt-2 inline-block rounded-full px-7 py-3 text-sm"
+          >
+            Start Private Room
+          </Link>
         </div>
       </div>
     </div>

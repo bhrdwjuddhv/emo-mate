@@ -5,7 +5,6 @@ import { Outlet, useLocation } from "react-router-dom";
 export default function AuthLayout() {
   const location = useLocation();
 
-  // CHAT PAGE -> PURE OUTLET (NO STYLES, NO HEADER)
   if (
     location.pathname.startsWith("/chat") ||
     location.pathname.startsWith("/room/")
@@ -14,14 +13,12 @@ export default function AuthLayout() {
   }
 
   return (
-    <>
+    <div className="min-h-screen flex flex-col">
       <Header />
-
-      <main className="pt-20 min-h-screen bg-[#020517]">
+      <main className="flex-1 pt-20">
         <Outlet />
       </main>
-
       <Footer />
-    </>
+    </div>
   );
 }

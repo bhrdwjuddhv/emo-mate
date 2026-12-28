@@ -6,15 +6,18 @@ import mongoose from "mongoose";
 import bcrypt from "bcrypt";
 
 import User from "../schema/User.schema.js";
-import Listener from "../schema/Listener.schema.js";
+import Listener, { LISTENER_AVAILABILITIES } from "../schema/Listener.schema.js";
 import Feedback, {
   FEEDBACK_EXPERIENCES,
   FEEDBACK_FEELINGS,
 } from "../schema/Feedback.schema.js";
 import Report, { REPORT_REASONS } from "../schema/Report.schema.js";
+import RoomRequest from "../schema/RoomRequest.schema.js";
 import {
   attachOptionalUser,
+  requireAdminKey,
   requireAuth,
+  requireRole,
   signRoomInviteToken,
   signToken,
 } from "../utils/auth.js";
@@ -23,6 +26,7 @@ import {
   getFrontendBaseUrl,
   isTelegramConfigured,
   sendTelegramCallInvite,
+  sendTelegramReportAlert,
 } from "../utils/telegram.js";
 import {
   MIN_FULLNAME_LENGTH,
@@ -104,7 +108,47 @@ export const connectDB = async () => {
   console.log("✅ MongoDB Connected");
 };
 
-export const createApp = ({ sendCallInvite = sendTelegramCallInvite } = {}) => {
+const sanitizeStringArray = (value, { maxItems = 10, maxLen = 60 } = {}) => {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) return null;
+  if (value.length > maxItems) return null;
+  const cleaned = [];
+  for (const item of value) {
+    if (typeof item !== "string") return null;
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.length > maxLen) return null;
+    cleaned.push(trimmed);
+  }
+  return [...new Set(cleaned)];
+};
+
+const toPublicListener = (listener) => ({
+  id: listener._id,
+  fullname: listener.fullname,
+  email: listener.email,
+  role: listener.role,
+  status: listener.status,
+  availability: listener.availability || "offline",
+  age: listener.age,
+  languages: listener.languages || [],
+  hours: listener.hours || "",
+  mode: listener.mode || [],
+  experience: listener.experience || "",
+  comfortAreas: listener.comfortAreas || [],
+  whyListener: listener.whyListener || "",
+  responseStyle: listener.responseStyle || "",
+  ethicsAccepted: Boolean(listener.ethicsAccepted),
+  bio: listener.bio || "",
+  trainingCompleted: Boolean(listener.trainingCompleted),
+  isActive: Boolean(listener.isActive),
+  lastActiveAt: listener.lastActiveAt,
+  createdAt: listener.createdAt,
+});
+
+export const createApp = ({
+  sendCallInvite = sendTelegramCallInvite,
+  sendReportAlert = sendTelegramReportAlert,
+} = {}) => {
   const app = express();
 
   app.disable("x-powered-by");
@@ -341,7 +385,21 @@ export const createApp = ({ sendCallInvite = sendTelegramCallInvite } = {}) => {
     signupLimiter,
     asyncHandler(async (req, res) => {
       const body = isPlainObject(req.body) ? req.body : {};
-      const { fullname: rawFullname, email: rawEmail, password, bio: rawBio } = body;
+      const {
+        fullname: rawFullname,
+        email: rawEmail,
+        password,
+        bio: rawBio,
+        age: rawAge,
+        languages: rawLanguages,
+        hours: rawHours,
+        mode: rawMode,
+        experience: rawExperience,
+        comfortAreas: rawComfortAreas,
+        whyListener: rawWhyListener,
+        responseStyle: rawResponseStyle,
+        ethicsAccepted: rawEthicsAccepted,
+      } = body;
 
       if (typeof rawFullname !== "string") {
         return res.status(400).json({
@@ -381,6 +439,60 @@ export const createApp = ({ sendCallInvite = sendTelegramCallInvite } = {}) => {
         }
       }
 
+      let age;
+      if (rawAge !== undefined && rawAge !== null && rawAge !== "") {
+        const parsedAge = Number(rawAge);
+        if (!Number.isInteger(parsedAge) || parsedAge < 18 || parsedAge > 100) {
+          return res
+            .status(400)
+            .json({ error: "Listeners must be at least 18 years old." });
+        }
+        age = parsedAge;
+      }
+
+      const languages = sanitizeStringArray(rawLanguages, { maxItems: 10, maxLen: 40 });
+      if (languages === null) {
+        return res.status(400).json({ error: "Invalid languages selection." });
+      }
+
+      const mode = sanitizeStringArray(rawMode, { maxItems: 5, maxLen: 40 });
+      if (mode === null) {
+        return res.status(400).json({ error: "Invalid support mode selection." });
+      }
+
+      const comfortAreas = sanitizeStringArray(rawComfortAreas, {
+        maxItems: 12,
+        maxLen: 50,
+      });
+      if (comfortAreas === null) {
+        return res.status(400).json({ error: "Invalid comfort areas selection." });
+      }
+
+      const hours =
+        typeof rawHours === "string" ? rawHours.trim().slice(0, 40) : undefined;
+      const experience =
+        typeof rawExperience === "string"
+          ? rawExperience.trim().slice(0, 100)
+          : undefined;
+      const whyListener =
+        typeof rawWhyListener === "string"
+          ? rawWhyListener.trim().slice(0, 1000)
+          : undefined;
+      const responseStyle =
+        typeof rawResponseStyle === "string"
+          ? rawResponseStyle.trim().slice(0, 1000)
+          : undefined;
+
+      const isOnboardingSubmission =
+        rawAge !== undefined ||
+        rawLanguages !== undefined ||
+        rawEthicsAccepted !== undefined;
+      if (isOnboardingSubmission && rawEthicsAccepted !== true) {
+        return res.status(400).json({
+          error: "Please accept EmoMate's safety & ethics guidelines.",
+        });
+      }
+
       const email = normalizeEmail(rawEmail);
       const hashedPassword = await bcrypt.hash(password, BCRYPT_SALT_ROUNDS);
 
@@ -390,6 +502,16 @@ export const createApp = ({ sendCallInvite = sendTelegramCallInvite } = {}) => {
           email,
           password: hashedPassword,
           bio,
+          age,
+          languages,
+          hours,
+          mode,
+          experience,
+          comfortAreas,
+          whyListener,
+          responseStyle,
+          ethicsAccepted: Boolean(rawEthicsAccepted),
+          availability: "offline",
           role: "listener",
           status: "pending",
         });
@@ -462,7 +584,258 @@ export const createApp = ({ sendCallInvite = sendTelegramCallInvite } = {}) => {
           fullname: listener.fullname,
           email: listener.email,
           role: listener.role,
+          availability: listener.availability || "offline",
+          languages: listener.languages || [],
+          comfortAreas: listener.comfortAreas || [],
         },
+      });
+    })
+  );
+
+  // Public aggregate of listener availability (no personal info or emails)
+  app.get(
+    "/listeners/online-summary",
+    asyncHandler(async (_req, res) => {
+      const activeListeners = await Listener.find(
+        { status: "approved", isActive: true, availability: { $in: ["online", "busy"] } },
+        "availability languages"
+      );
+
+      let onlineCount = 0;
+      let busyCount = 0;
+      const languageSet = new Set();
+
+      for (const l of activeListeners) {
+        if (l.availability === "online") onlineCount += 1;
+        if (l.availability === "busy") busyCount += 1;
+        for (const lang of l.languages || []) {
+          if (l.availability === "online") languageSet.add(lang);
+        }
+      }
+
+      return res.status(200).json({
+        onlineCount,
+        busyCount,
+        languages: [...languageSet],
+      });
+    })
+  );
+
+  // Authenticated listener profile
+  app.get(
+    "/listener/me",
+    requireAuth,
+    requireRole("listener"),
+    asyncHandler(async (req, res) => {
+      const listener = await Listener.findById(req.user.sub).select("-password");
+      if (!listener) {
+        return res.status(404).json({ error: "Listener not found" });
+      }
+      return res.status(200).json({ listener: toPublicListener(listener) });
+    })
+  );
+
+  // Authenticated listener availability toggle
+  app.patch(
+    "/listener/availability",
+    requireAuth,
+    requireRole("listener"),
+    asyncHandler(async (req, res) => {
+      const body = isPlainObject(req.body) ? req.body : {};
+      const { availability } = body;
+
+      if (
+        typeof availability !== "string" ||
+        !LISTENER_AVAILABILITIES.includes(availability)
+      ) {
+        return res.status(400).json({
+          error: "Availability must be 'online', 'busy', or 'offline'.",
+        });
+      }
+
+      const listener = await Listener.findByIdAndUpdate(
+        req.user.sub,
+        { availability, lastActiveAt: new Date() },
+        { new: true }
+      ).select("-password");
+
+      if (!listener) {
+        return res.status(404).json({ error: "Listener not found" });
+      }
+
+      const io = app.get("io");
+      if (io) {
+        const onlineCount = await Listener.countDocuments({
+          status: "approved",
+          isActive: true,
+          availability: "online",
+        });
+        io.emit("listeners-online-count", { onlineCount });
+      }
+
+      return res.status(200).json({
+        availability: listener.availability,
+        listener: toPublicListener(listener),
+      });
+    })
+  );
+
+  // Create or update a waiting room request with topic & language context
+  app.post(
+    "/rooms/request",
+    requireAuth,
+    roomInviteLimiter,
+    asyncHandler(async (req, res) => {
+      const body = isPlainObject(req.body) ? req.body : {};
+      const { roomId: rawRoomId, topic: rawTopic, language: rawLanguage } = body;
+
+      if (typeof rawRoomId !== "string" || !ROOM_ID_PATTERN.test(rawRoomId.trim())) {
+        return res.status(400).json({
+          error:
+            "Invalid roomId. Use 3-128 letters, numbers, hyphens, or underscores.",
+        });
+      }
+
+      const roomId = rawRoomId.trim();
+      const topic =
+        typeof rawTopic === "string" && rawTopic.trim()
+          ? rawTopic.trim().slice(0, 60)
+          : "Just vent";
+      const language =
+        typeof rawLanguage === "string" && rawLanguage.trim()
+          ? rawLanguage.trim().slice(0, 40)
+          : "English";
+      const callerName =
+        req.user?.username || req.user?.fullname || "Anonymous";
+      const userId =
+        req.user?.sub && mongoose.Types.ObjectId.isValid(req.user.sub)
+          ? req.user.sub
+          : undefined;
+
+      const request = await RoomRequest.findOneAndUpdate(
+        { roomId },
+        {
+          roomId,
+          userId,
+          callerName,
+          topic,
+          language,
+          status: "waiting",
+          createdAt: new Date(),
+          $unset: { claimedBy: "", claimedByName: "", claimedAt: "" },
+        },
+        { new: true, upsert: true, setDefaultsOnInsert: true }
+      );
+
+      const io = app.get("io");
+      if (io) {
+        io.to("listeners-lobby").emit("room-request-updated", {
+          roomId: request.roomId,
+          status: request.status,
+        });
+      }
+
+      return res.status(201).json({ request });
+    })
+  );
+
+  // List active waiting room requests for listeners
+  app.get(
+    "/rooms/requests",
+    requireAuth,
+    requireRole("listener"),
+    asyncHandler(async (req, res) => {
+      const listenerId = req.user.sub;
+      const requests = await RoomRequest.find({
+        $or: [
+          { status: "waiting" },
+          { status: "claimed", claimedBy: listenerId },
+        ],
+      })
+        .sort({ createdAt: -1 })
+        .limit(30);
+
+      return res.status(200).json({ requests });
+    })
+  );
+
+  // Public room status (non-sensitive context + claimed status only)
+  app.get(
+    "/rooms/:roomId/status",
+    asyncHandler(async (req, res) => {
+      const roomId = req.params.roomId?.trim();
+      if (!roomId || !ROOM_ID_PATTERN.test(roomId)) {
+        return res.status(400).json({ error: "Invalid roomId" });
+      }
+      const request = await RoomRequest.findOne({ roomId }).select(
+        "roomId status topic language claimedByName claimedAt createdAt"
+      );
+      if (!request) {
+        return res.status(200).json({ roomId, status: "unknown" });
+      }
+      return res.status(200).json(request);
+    })
+  );
+
+  // Atomically claim a waiting room as an approved listener
+  app.post(
+    "/rooms/:roomId/claim",
+    requireAuth,
+    requireRole("listener"),
+    asyncHandler(async (req, res) => {
+      const roomId = req.params.roomId?.trim();
+      if (!roomId || !ROOM_ID_PATTERN.test(roomId)) {
+        return res.status(400).json({ error: "Invalid roomId" });
+      }
+
+      const listenerName = req.user?.fullname || "Listener";
+      const listenerId = req.user.sub;
+
+      const claimed = await RoomRequest.findOneAndUpdate(
+        {
+          roomId,
+          $or: [{ status: "waiting" }, { status: "claimed", claimedBy: listenerId }],
+        },
+        {
+          status: "claimed",
+          claimedBy: listenerId,
+          claimedByName: listenerName,
+          claimedAt: new Date(),
+        },
+        { new: true }
+      );
+
+      if (!claimed) {
+        return res.status(409).json({
+          error: "This room has already been claimed by another listener.",
+        });
+      }
+
+      const inviteToken = signRoomInviteToken({ roomId, role: "listener" });
+      const joinUrl = `${getFrontendBaseUrl()}/room/${encodeURIComponent(
+        roomId
+      )}?name=${encodeURIComponent(listenerName)}&invite=${encodeURIComponent(
+        inviteToken
+      )}`;
+
+      const io = app.get("io");
+      if (io) {
+        io.to(roomId).emit("room-claimed", {
+          roomId,
+          listenerName,
+        });
+        io.to("listeners-lobby").emit("room-request-updated", {
+          roomId,
+          status: "claimed",
+          claimedByName: listenerName,
+        });
+      }
+
+      return res.status(200).json({
+        claimed: true,
+        request: claimed,
+        inviteToken,
+        joinUrl,
       });
     })
   );
@@ -537,6 +910,14 @@ export const createApp = ({ sendCallInvite = sendTelegramCallInvite } = {}) => {
 
       const callerName =
         req.user?.username || req.user?.fullname || "Anonymous user";
+      const topic =
+        typeof body.topic === "string" && body.topic.trim()
+          ? body.topic.trim().slice(0, 60)
+          : undefined;
+      const language =
+        typeof body.language === "string" && body.language.trim()
+          ? body.language.trim().slice(0, 40)
+          : undefined;
       const inviteToken = signRoomInviteToken({ roomId, role: "listener" });
       const joinUrl = `${getFrontendBaseUrl()}/room/${encodeURIComponent(
         roomId
@@ -545,6 +926,8 @@ export const createApp = ({ sendCallInvite = sendTelegramCallInvite } = {}) => {
       const result = await sendCallInvite({
         roomId,
         callerName,
+        topic,
+        language,
         joinUrl,
       });
 
@@ -732,6 +1115,18 @@ export const createApp = ({ sendCallInvite = sendTelegramCallInvite } = {}) => {
           status: "open",
         });
         const saved = await report.save();
+
+        if (isTelegramConfigured()) {
+          Promise.resolve(
+            sendReportAlert({
+              reason,
+              details: safeDetails,
+              roomId: safeRoomId,
+              listenerId: safeListenerId,
+            })
+          ).catch(() => {});
+        }
+
         return res.status(201).json({
           message: "Report submitted safely. Our team will review it.",
           reportId: saved._id,
@@ -739,6 +1134,177 @@ export const createApp = ({ sendCallInvite = sendTelegramCallInvite } = {}) => {
       } catch (err) {
         return handleMongooseError(err, res, "Report could not be saved");
       }
+    })
+  );
+
+  // Admin endpoints (protected by ADMIN_KEY env secret)
+  app.post("/admin/verify", requireAdminKey, (_req, res) => {
+    res.status(200).json({ ok: true });
+  });
+
+  app.get(
+    "/admin/overview",
+    requireAdminKey,
+    asyncHandler(async (_req, res) => {
+      const [
+        pendingListeners,
+        approvedListeners,
+        rejectedListeners,
+        onlineListeners,
+        openReports,
+        totalFeedbacks,
+        waitingRooms,
+        ratingAgg,
+      ] = await Promise.all([
+        Listener.countDocuments({ status: "pending" }),
+        Listener.countDocuments({ status: "approved" }),
+        Listener.countDocuments({ status: "rejected" }),
+        Listener.countDocuments({
+          status: "approved",
+          isActive: true,
+          availability: "online",
+        }),
+        Report.countDocuments({ status: "open" }),
+        Feedback.countDocuments({}),
+        RoomRequest.countDocuments({ status: "waiting" }),
+        Feedback.aggregate([
+          { $group: { _id: null, avgRating: { $avg: "$rating" } } },
+        ]),
+      ]);
+
+      return res.status(200).json({
+        pendingListeners,
+        approvedListeners,
+        rejectedListeners,
+        onlineListeners,
+        openReports,
+        totalFeedbacks,
+        waitingRooms,
+        avgRating: ratingAgg?.[0]?.avgRating
+          ? Number(ratingAgg[0].avgRating.toFixed(1))
+          : 0,
+      });
+    })
+  );
+
+  app.get(
+    "/admin/listeners",
+    requireAdminKey,
+    asyncHandler(async (req, res) => {
+      const filter = {};
+      if (
+        typeof req.query.status === "string" &&
+        ["pending", "approved", "rejected"].includes(req.query.status)
+      ) {
+        filter.status = req.query.status;
+      }
+
+      const listeners = await Listener.find(filter)
+        .select("-password")
+        .sort({ createdAt: -1 })
+        .limit(100);
+
+      return res.status(200).json({
+        listeners: listeners.map(toPublicListener),
+      });
+    })
+  );
+
+  app.patch(
+    "/admin/listeners/:id",
+    requireAdminKey,
+    asyncHandler(async (req, res) => {
+      const { id } = req.params;
+      if (!mongoose.Types.ObjectId.isValid(id)) {
+        return res.status(400).json({ error: "Invalid listener id" });
+      }
+
+      const body = isPlainObject(req.body) ? req.body : {};
+      const updates = {};
+
+      if (body.status !== undefined) {
+        if (!["pending", "approved", "rejected"].includes(body.status)) {
+          return res.status(400).json({ error: "Invalid status value" });
+        }
+        updates.status = body.status;
+      }
+      if (body.isActive !== undefined) {
+        if (typeof body.isActive !== "boolean") {
+          return res.status(400).json({ error: "isActive must be boolean" });
+        }
+        updates.isActive = body.isActive;
+        if (!body.isActive) {
+          updates.availability = "offline";
+        }
+      }
+      if (body.trainingCompleted !== undefined) {
+        if (typeof body.trainingCompleted !== "boolean") {
+          return res
+            .status(400)
+            .json({ error: "trainingCompleted must be boolean" });
+        }
+        updates.trainingCompleted = body.trainingCompleted;
+      }
+
+      if (Object.keys(updates).length === 0) {
+        return res.status(400).json({ error: "No valid fields to update" });
+      }
+
+      const updated = await Listener.findByIdAndUpdate(id, updates, {
+        new: true,
+      }).select("-password");
+
+      if (!updated) {
+        return res.status(404).json({ error: "Listener not found" });
+      }
+
+      return res.status(200).json({ listener: toPublicListener(updated) });
+    })
+  );
+
+  app.get(
+    "/admin/feedbacks",
+    requireAdminKey,
+    asyncHandler(async (_req, res) => {
+      const feedbacks = await Feedback.find({})
+        .sort({ createdAt: -1 })
+        .limit(50);
+      return res.status(200).json({ feedbacks });
+    })
+  );
+
+  app.get(
+    "/admin/reports",
+    requireAdminKey,
+    asyncHandler(async (_req, res) => {
+      const reports = await Report.find({}).sort({ createdAt: -1 }).limit(50);
+      return res.status(200).json({ reports });
+    })
+  );
+
+  app.patch(
+    "/admin/reports/:id",
+    requireAdminKey,
+    asyncHandler(async (req, res) => {
+      const { id } = req.params;
+      if (!mongoose.Types.ObjectId.isValid(id)) {
+        return res.status(400).json({ error: "Invalid report id" });
+      }
+
+      const body = isPlainObject(req.body) ? req.body : {};
+      if (!["open", "reviewed", "resolved"].includes(body.status)) {
+        return res.status(400).json({ error: "Invalid report status" });
+      }
+
+      const report = await Report.findByIdAndUpdate(
+        id,
+        { status: body.status },
+        { new: true }
+      );
+      if (!report) {
+        return res.status(404).json({ error: "Report not found" });
+      }
+      return res.status(200).json({ report });
     })
   );
 

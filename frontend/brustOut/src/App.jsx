@@ -22,6 +22,8 @@ import ChatPage from "./pages/ChatPage.jsx";
 import Error404 from "./pages/error404.jsx";
 import Contact from "./pages/Contact.jsx";
 import CrisisResources from "./pages/CrisisResources.jsx";
+import ListenerAuth from "./pages/ListenerAuth.jsx";
+import AdminPanel from "./pages/AdminPanel.jsx";
 
 function Home() {
   return <HeroPage />;
@@ -36,6 +38,8 @@ export default function App() {
         <Route path="/login" element={<LoginPage />} />
         <Route path="/signup" element={<SignUp />} />
         <Route path="/listener-onboarding" element={<ListenerOnboarding />} />
+        <Route path="/listener-login" element={<ListenerAuth />} />
+        <Route path="/admin" element={<AdminPanel />} />
         <Route path="/listener" element={<ListenerProfile />} />
         <Route path="/listener/:id" element={<UserToListener />} />
         <Route path="/premium" element={<Premium />} />

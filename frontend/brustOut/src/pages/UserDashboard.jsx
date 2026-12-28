@@ -1,18 +1,16 @@
-import {
-  Search,
-  ChevronDown,
-  HeartHandshake,
-  MessageCircle,
-  Clock,
-} from "lucide-react";
-import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from "recharts";
-import { useNavigate } from "react-router-dom";
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { ArrowRight, Globe, HeartHandshake, Sparkles } from "lucide-react";
 import {
+  api,
+  buildApiUrl,
   clearAuthSession,
   getAuthenticatedUser,
+  getAuthHeaders,
   getStoredToken,
   getStoredUser,
+  SUPPORT_LANGUAGES,
+  SUPPORT_TOPICS,
 } from "../lib/api";
 
 const createRoomId = () =>
@@ -20,23 +18,18 @@ const createRoomId = () =>
     ? crypto.randomUUID()
     : `room-${Date.now()}`;
 
-const PIE_DATA = [
-  { name: "Completed", value: 6, color: "#5048e5" },
-  { name: "Ongoing", value: 2, color: "#91c3fd" },
-  { name: "Cancelled", value: 1, color: "#475569" },
-];
-
-const LISTENERS = [
-  { name: "Aarav", avatar: "https://i.pravatar.cc/150?img=12" },
-  { name: "Meera", avatar: "https://i.pravatar.cc/150?img=32" },
-  { name: "Kabir", avatar: "https://i.pravatar.cc/150?img=45" },
-];
-
 const UserDashboard = () => {
   const navigate = useNavigate();
 
   const [username, setUsername] = useState(() => getAuthenticatedUser());
-  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedTopic, setSelectedTopic] = useState(SUPPORT_TOPICS[0]);
+  const [selectedLanguage, setSelectedLanguage] = useState(SUPPORT_LANGUAGES[0]);
+  const [onlineInfo, setOnlineInfo] = useState({
+    onlineCount: 0,
+    busyCount: 0,
+    languages: [],
+  });
+  const [starting, setStarting] = useState(false);
 
   useEffect(() => {
     const syncAuth = () => {
@@ -59,189 +52,216 @@ const UserDashboard = () => {
     }
   }, [username, navigate]);
 
-  const startChatRoom = (roomId) => {
-    if (!username) {
-      navigate("/login", { replace: true });
-      return;
+  useEffect(() => {
+    let active = true;
+    const loadSummary = async () => {
+      try {
+        const res = await api.get(buildApiUrl("/listeners/online-summary"));
+        if (active && res?.data) {
+          setOnlineInfo({
+            onlineCount: Number(res.data.onlineCount) || 0,
+            busyCount: Number(res.data.busyCount) || 0,
+            languages: Array.isArray(res.data.languages) ? res.data.languages : [],
+          });
+        }
+      } catch {
+        // Non-blocking
+      }
+    };
+    loadSummary();
+    const timer = setInterval(loadSummary, 20000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, []);
+
+  const handleStartRoom = async () => {
+    if (!username || starting) return;
+    setStarting(true);
+
+    const roomId = createRoomId();
+    try {
+      await api.post(
+        buildApiUrl("/rooms/request"),
+        {
+          roomId,
+          topic: selectedTopic,
+          language: selectedLanguage,
+        },
+        { headers: getAuthHeaders() }
+      );
+    } catch {
+      // Still let user enter room and ping Telegram even if request log fails
     }
-    const targetRoom = roomId || createRoomId();
-    navigate(
-      `/room/${encodeURIComponent(targetRoom)}?name=${encodeURIComponent(
-        username
-      )}`
-    );
+
+    const params = new URLSearchParams({
+      name: username,
+      topic: selectedTopic,
+      lang: selectedLanguage,
+    });
+    setStarting(false);
+    navigate(`/room/${encodeURIComponent(roomId)}?${params.toString()}`);
   };
 
-  if (!username) {
-    return null;
-  }
-
-  const normalizedQuery = searchQuery.trim().toLowerCase();
-  const filteredListeners = normalizedQuery
-    ? LISTENERS.filter((l) => l.name.toLowerCase().includes(normalizedQuery))
-    : LISTENERS;
+  if (!username) return null;
 
   return (
-    <div className="min-h-screen bg-[#020517] text-slate-200 px-4 sm:px-6 py-6">
-      <div className="mx-auto max-w-6xl">
-        {/* NAV */}
-        <nav className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-[#0f1729] border border-[#5048e5]/20 p-4 rounded-2xl mb-8">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => navigate("/")}
-              className="w-9 h-9 shrink-0 rounded-lg overflow-hidden border border-[#5048e5]/40 p-0 bg-transparent"
-              aria-label="Go to home"
-            >
-              <img
-                src="/icon2.png"
-                alt="EmoMate"
-                className="w-full h-full object-cover"
-              />
-            </button>
-            <span className="text-lg sm:text-xl font-bold text-white">
-              My Dashboard
+    <div className="min-h-[calc(100vh-5rem)] px-4 sm:px-6 py-10">
+      <div className="mx-auto max-w-5xl space-y-8">
+        {/* Welcome Header */}
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          <div>
+            <p className="sanctuary-eyebrow mb-2">Your quiet space</p>
+            <h1 className="font-display text-3xl sm:text-5xl text-[#f2ede4]">
+              Hello, <span className="italic text-[#e6b88a]">{username}</span>
+            </h1>
+          </div>
+
+          <div className="inline-flex w-fit items-center gap-2.5 rounded-full border border-[rgba(232,224,210,0.14)] bg-[#13191b] px-4 py-2 text-xs">
+            <span
+              className={`h-2 w-2 rounded-full ${
+                onlineInfo.onlineCount > 0
+                  ? "bg-[#6ee7b7] animate-pulse"
+                  : "bg-[#e6b88a]"
+              }`}
+            />
+            <span className="font-mono-label text-[#f2ede4]">
+              {onlineInfo.onlineCount > 0
+                ? `${onlineInfo.onlineCount} online now`
+                : onlineInfo.busyCount > 0
+                ? `${onlineInfo.busyCount} currently in a session`
+                : "Listeners alerted via Telegram"}
             </span>
           </div>
+        </div>
 
-          <div className="relative w-full sm:max-w-xs">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
-            <input
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full bg-[#020517] border border-[#5048e5]/25 rounded-xl py-2 pl-10 pr-4 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#5048e5]/40"
-              placeholder="Search listeners…"
-            />
+        {/* Pre-Chat Topic & Language Picker */}
+        <section className="sanctuary-card p-7 sm:p-10 space-y-8">
+          <div className="space-y-2">
+            <h2 className="font-display text-2xl sm:text-3xl text-[#f2ede4]">
+              What&apos;s weighing on you right now?
+            </h2>
+            <p className="text-sm text-[#98a3a1]">
+              Picking a topic and language helps a listener arrive prepared—no
+              need to explain everything from scratch.
+            </p>
           </div>
 
-          <div className="hidden sm:flex items-center gap-3 bg-[#020517] border border-[#5048e5]/25 px-3 py-1.5 rounded-full">
-            <div className="w-8 h-8 rounded-full bg-[#5048e5] flex items-center justify-center text-white text-sm font-semibold">
-              {username.charAt(0).toUpperCase()}
+          {/* Topics */}
+          <div className="space-y-3">
+            <p className="sanctuary-eyebrow">Choose a topic</p>
+            <div className="flex flex-wrap gap-2.5">
+              {SUPPORT_TOPICS.map((topic) => {
+                const active = selectedTopic === topic;
+                return (
+                  <button
+                    key={topic}
+                    type="button"
+                    onClick={() => setSelectedTopic(topic)}
+                    className={`rounded-full border px-4 py-2 text-sm transition ${
+                      active
+                        ? "border-[#e6b88a] bg-[#e6b88a]/18 text-[#f2ede4] font-medium"
+                        : "border-[rgba(232,224,210,0.14)] bg-[#0e1315] text-[#98a3a1] hover:border-[#e6b88a]/50 hover:text-[#f2ede4]"
+                    }`}
+                  >
+                    {topic}
+                  </button>
+                );
+              })}
             </div>
-            <span className="text-sm text-white">{username}</span>
-            <ChevronDown className="w-4 h-4 text-slate-400" />
           </div>
-        </nav>
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* LEFT */}
-          <div className="lg:col-span-8 space-y-6">
-            {/* RECENT LISTENERS */}
-            <section className="bg-[#0f1729] border border-[#5048e5]/20 rounded-3xl p-5 sm:p-6">
-              <h3 className="flex items-center gap-2 mb-4 text-lg font-semibold text-white">
-                <HeartHandshake className="w-5 h-5 text-[#91c3fd]" />
-                People who listened to you
+          {/* Languages */}
+          <div className="space-y-3">
+            <p className="sanctuary-eyebrow inline-flex items-center gap-1.5">
+              <Globe className="h-3.5 w-3.5" />
+              Preferred language
+            </p>
+            <div className="flex flex-wrap gap-2.5">
+              {SUPPORT_LANGUAGES.map((lang) => {
+                const active = selectedLanguage === lang;
+                return (
+                  <button
+                    key={lang}
+                    type="button"
+                    onClick={() => setSelectedLanguage(lang)}
+                    className={`rounded-full border px-4 py-2 text-sm transition ${
+                      active
+                        ? "border-[#7fb5a4] bg-[#7fb5a4]/18 text-[#f2ede4] font-medium"
+                        : "border-[rgba(232,224,210,0.14)] bg-[#0e1315] text-[#98a3a1] hover:border-[#7fb5a4]/50 hover:text-[#f2ede4]"
+                    }`}
+                  >
+                    {lang}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* CTA */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-t border-[rgba(232,224,210,0.08)] pt-6">
+            <div className="text-xs text-[#98a3a1]">
+              Opening a private room for{" "}
+              <span className="text-[#e6b88a] font-medium">
+                {selectedTopic}
+              </span>{" "}
+              in{" "}
+              <span className="text-[#7fb5a4] font-medium">
+                {selectedLanguage}
+              </span>
+              . No messages are stored.
+            </div>
+            <button
+              type="button"
+              onClick={handleStartRoom}
+              disabled={starting}
+              className="emomate-primary-btn inline-flex items-center justify-center gap-2 rounded-full px-7 py-3 text-sm shrink-0"
+            >
+              {starting ? "Opening room…" : "Start Private Conversation"}
+              <ArrowRight className="h-4 w-4" />
+            </button>
+          </div>
+        </section>
+
+        {/* Quiet guidance cards */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          <div className="sanctuary-card p-6 flex items-start gap-4">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#7fb5a4]/15 text-[#7fb5a4]">
+              <HeartHandshake className="h-5 w-5" />
+            </span>
+            <div>
+              <h3 className="font-display text-lg text-[#f2ede4]">
+                What to expect inside
               </h3>
+              <p className="mt-1 text-sm text-[#98a3a1]">
+                Once your room opens, on-duty listeners see your request live
+                and you&apos;ll know right away when someone claims it.
+              </p>
+            </div>
+          </div>
 
-              {filteredListeners.length === 0 ? (
-                <p className="text-sm text-slate-400 py-6 text-center">
-                  No listeners match &ldquo;{searchQuery}&rdquo;.
-                </p>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  {filteredListeners.map((l) => (
-                    <div
-                      key={l.name}
-                      className="bg-[#020517] border border-[#5048e5]/20 p-5 rounded-2xl text-center hover:border-[#5048e5]/60 transition"
-                    >
-                      <div className="w-14 h-14 mx-auto mb-3 rounded-full overflow-hidden ring-2 ring-[#5048e5]/50">
-                        <img
-                          src={l.avatar}
-                          alt={l.name}
-                          className="h-full w-full object-cover"
-                        />
-                      </div>
-
-                      <p className="text-sm font-semibold text-white">
-                        {l.name}
-                      </p>
-                      <p className="text-xs text-slate-400 mb-4">
-                        Session completed
-                      </p>
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          startChatRoom(`session-${l.name.toLowerCase()}`)
-                        }
-                        className="emomate-primary-btn w-full px-4 py-2 rounded-xl text-xs font-semibold"
-                      >
-                        View session
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-
-            {/* CTA */}
-            <section className="bg-linear-to-r from-[#0f1729] to-[#2e2982] border border-[#5048e5]/30 rounded-3xl p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <p className="text-[#91c3fd] font-bold uppercase tracking-wide text-sm">
-                  Need to talk?
-                </p>
-                <p className="text-sm text-white/70 mt-1">
-                  Start a private room and notify a listener on Telegram
-                </p>
-              </div>
-
+          <div className="sanctuary-card p-6 flex items-start gap-4">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#e6b88a]/15 text-[#e6b88a]">
+              <Sparkles className="h-5 w-5" />
+            </span>
+            <div>
+              <h3 className="font-display text-lg text-[#f2ede4]">
+                Want to support someone else?
+              </h3>
+              <p className="mt-1 text-sm text-[#98a3a1]">
+                If you have time to listen with empathy, apply to become a
+                vetted EmoMate listener.
+              </p>
               <button
                 type="button"
-                onClick={() => startChatRoom()}
-                className="emomate-primary-btn flex items-center justify-center gap-2 px-6 py-3 rounded-xl text-sm font-semibold shrink-0"
+                onClick={() => navigate("/listener-onboarding")}
+                className="mt-2 text-xs font-medium text-[#e6b88a] hover:underline"
               >
-                <MessageCircle className="w-4 h-4" />
-                Start new chat
+                Apply as a listener →
               </button>
-            </section>
-          </div>
-
-          {/* RIGHT */}
-          <aside className="lg:col-span-4">
-            <div className="bg-[#0f1729] border border-[#5048e5]/20 rounded-3xl p-6">
-              <h3 className="flex items-center gap-2 mb-6 text-lg font-semibold text-white">
-                <Clock className="w-5 h-5 text-[#91c3fd]" />
-                Your Listening Stats
-              </h3>
-
-              <div className="h-56">
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={PIE_DATA}
-                      innerRadius={55}
-                      outerRadius={80}
-                      dataKey="value"
-                    >
-                      {PIE_DATA.map((item) => (
-                        <Cell key={item.name} fill={item.color} />
-                      ))}
-                    </Pie>
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: "#0f1729",
-                        border: "1px solid rgba(80, 72, 229, 0.35)",
-                        borderRadius: "10px",
-                        color: "#fff",
-                      }}
-                    />
-                  </PieChart>
-                </ResponsiveContainer>
-              </div>
-
-              <div className="mt-4 flex flex-wrap justify-center gap-4 text-xs text-white/70">
-                {PIE_DATA.map((item) => (
-                  <div key={item.name} className="flex items-center gap-1.5">
-                    <span
-                      className="h-2.5 w-2.5 rounded-full"
-                      style={{ backgroundColor: item.color }}
-                    />
-                    <span>{item.name}</span>
-                  </div>
-                ))}
-              </div>
             </div>
-          </aside>
+          </div>
         </div>
       </div>
     </div>

@@ -77,6 +77,19 @@ const initSocket = (io) => {
   io.on("connection", (socket) => {
     console.log("User connected:", socket.id);
 
+    // Authenticated listeners join the live lobby to receive waiting room requests
+    socket.on("join-listeners-lobby", () => {
+      if (socket.data.user?.role !== "listener") {
+        socket.emit("room-error", { error: "Listener authentication required" });
+        return;
+      }
+      socket.join("listeners-lobby");
+    });
+
+    socket.on("leave-listeners-lobby", () => {
+      socket.leave("listeners-lobby");
+    });
+
     // Join room
     socket.on("join-room", (payload) => {
       if (!isPlainObject(payload)) return;

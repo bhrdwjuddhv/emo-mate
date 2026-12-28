@@ -11,20 +11,20 @@ export default function MessageBubble({ message, isOwn }) {
       }`}
     >
       {!isUser && (
-        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#1e293b] border border-[#91c3fd]/25 text-xs font-semibold text-[#91c3fd]">
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#1c2427] border border-[#e6b88a]/30 font-mono-label text-xs text-[#e6b88a]">
           {initial}
         </div>
       )}
 
       <div
-        className={`max-w-[78%] sm:max-w-[68%] px-4 py-2.5 rounded-2xl text-sm shadow-sm ${
+        className={`max-w-[78%] sm:max-w-[68%] px-4 py-2.5 rounded-2xl text-sm ${
           isUser
-            ? "bg-[#5048e5] text-white rounded-br-sm"
-            : "bg-[#0f1729] border border-[#5048e5]/25 text-slate-100 rounded-bl-sm"
+            ? "bg-[#7fb5a4]/22 border border-[#7fb5a4]/40 text-[#f2ede4] rounded-br-sm"
+            : "bg-[#13191b] border border-[rgba(232,224,210,0.1)] text-[#f2ede4] rounded-bl-sm"
         }`}
       >
         {!isUser && message.sender && (
-          <div className="mb-0.5 text-[11px] font-medium text-[#91c3fd]">
+          <div className="mb-0.5 font-mono-label text-[10px] uppercase tracking-wider text-[#e6b88a]">
             {message.sender}
           </div>
         )}
@@ -32,18 +32,14 @@ export default function MessageBubble({ message, isOwn }) {
           {message.text}
         </p>
         {message.time && (
-          <div
-            className={`mt-1 text-[10px] text-right ${
-              isUser ? "text-white/70" : "text-slate-400"
-            }`}
-          >
+          <div className="mt-1 font-mono-label text-[10px] text-right text-[#98a3a1]">
             {message.time}
           </div>
         )}
       </div>
 
       {isUser && (
-        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#5048e5]/25 border border-[#5048e5]/50 text-xs font-semibold text-[#91c3fd]">
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#7fb5a4]/18 border border-[#7fb5a4]/40 font-mono-label text-xs text-[#7fb5a4]">
           {initial}
         </div>
       )}

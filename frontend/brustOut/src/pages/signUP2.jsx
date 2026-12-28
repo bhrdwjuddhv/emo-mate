@@ -202,6 +202,7 @@ export default function SignUpPage() {
       setAuthSession({
         username: savedUsername.trim(),
         token,
+        role: "user",
       });
 
       navigate("/user-home");
@@ -215,220 +216,173 @@ export default function SignUpPage() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-linear-to-br from-[#020517] via-[#020517] to-[#0f1729] px-4">
-      <div className="w-full max-w-sm">
-        <div className="bg-[#0c1324] rounded-2xl px-7 py-8 border border-[#5048e5]/15 shadow-xl">
-          {/* Icon */}
-          <div className="flex justify-center mb-4">
-            <div className="w-12 h-12 flex items-center justify-center rounded-xl bg-[#5048e5]/20 text-[#91c3fd]">
-              <Sprout className="w-6 h-6" />
-            </div>
+    <div className="min-h-[calc(100vh-5rem)] flex items-center justify-center px-4 py-12">
+      <div className="w-full max-w-md sanctuary-card p-8 sm:p-10">
+        <div className="mb-8 text-center">
+          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-[#7fb5a4]/30 bg-[#7fb5a4]/12 text-[#7fb5a4]">
+            <Sprout className="h-5 w-5" />
           </div>
-
-          {/* Heading */}
-          <h1 className="text-center text-xl font-semibold text-white">
-            A safe place to talk
+          <p className="sanctuary-eyebrow mb-2">Step inside quietly</p>
+          <h1 className="font-display text-3xl text-[#f2ede4]">
+            Create an anonymous alias
           </h1>
-          <p className="text-center text-sm text-[#91c3fd] mt-1 mb-6">
-            No email. No real name. Just you.
+          <p className="mt-2 text-sm text-[#98a3a1]">
+            No email. No real name. Just a safe handle only you know.
           </p>
+        </div>
 
-          <form onSubmit={handleSubmit} noValidate>
-            {/* Username */}
-            <label
-              htmlFor="signup-username"
-              className="text-xs text-[#91c3fd]/70"
-            >
-              Your anonymous name
-            </label>
-            <span
-              title="This name hides your real identity. You can change it."
-              className="ml-2 cursor-help text-gray-600"
-            >
-              ℹ
-            </span>
+        <form onSubmit={handleSubmit} noValidate>
+          <label
+            htmlFor="signup-username"
+            className="text-xs font-medium text-[#98a3a1]"
+          >
+            Your anonymous name
+          </label>
 
-            <div className="flex items-center gap-2 mt-2">
-              <input
-                id="signup-username"
-                name="username"
-                type="text"
-                autoComplete="username"
-                value={formData.username}
-                placeholder={generating ? "Generating name…" : "e.g. SilentMoon421"}
-                onChange={(e) => {
-                  setFormError("");
-                  setFormData((prev) => ({ ...prev, username: e.target.value }));
-                }}
-                className="
-                  flex-1 h-11 px-4
-                  bg-[#020517]
-                  border border-[#5048e5]/30
-                  rounded-xl
-                  text-white text-sm placeholder:text-[#91c3fd]/40
-                  focus:outline-none focus:ring-2 focus:ring-[#5048e5]/40
-                "
-              />
-
-              <button
-                type="button"
-                onClick={generateUsername}
-                disabled={generating || submitting}
-                aria-label="Generate anonymous name"
-                title="Generate anonymous name"
-                className="
-                  h-11 w-11 flex items-center justify-center
-                  rounded-xl
-                  bg-[#5048e5]/20
-                  hover:bg-[#5048e5]/30
-                  disabled:opacity-50 disabled:cursor-not-allowed
-                  text-white
-                "
-              >
-                <RefreshCw
-                  className={`w-4 h-4 ${generating ? "animate-spin" : ""}`}
-                />
-              </button>
-            </div>
-
-            <div className="text-xs mt-2 min-h-4">
-              {trimmedUsername.length > 0 && !usernameCheck.valid && (
-                <span className="text-yellow-400">{usernameCheck.error}</span>
-              )}
-
-              {isCheckingCurrent && (
-                <span className="text-[#91c3fd]/50">Checking…</span>
-              )}
-
-              {!isCheckingCurrent && isAvailableCurrent && (
-                <span className="text-green-400">Available</span>
-              )}
-
-              {!isCheckingCurrent && isTakenCurrent && (
-                <span className="text-red-400">Taken</span>
-              )}
-
-              {!isCheckingCurrent && checkErrorCurrent && (
-                <span className="text-yellow-400">{checkErrorCurrent}</span>
-              )}
-            </div>
-
-            {/* Password */}
-            <label
-              htmlFor="signup-password"
-              className="text-xs text-[#91c3fd]/70 mt-4 block"
-            >
-              Create a password
-            </label>
-
-            <div className="relative mt-2">
-              <input
-                id="signup-password"
-                type={showPassword ? "text" : "password"}
-                name="password"
-                autoComplete="new-password"
-                value={formData.password}
-                onChange={(e) => {
-                  setFormError("");
-                  setFormData((prev) => ({ ...prev, password: e.target.value }));
-                }}
-                placeholder="At least 6 characters"
-                className="
-                  w-full h-11 px-4 pr-12
-                  bg-[#020517]
-                  border border-[#5048e5]/30
-                  rounded-xl
-                  text-white text-sm placeholder:text-[#91c3fd]/40
-                  focus:outline-none focus:ring-2 focus:ring-[#5048e5]/40
-                "
-              />
-
-              {/* Eye Toggle */}
-              <button
-                type="button"
-                onClick={() => setShowPassword((prev) => !prev)}
-                className="
-                  absolute right-2 top-1/2 -translate-y-1/2
-                  w-8 h-8
-                  flex items-center justify-center
-                  rounded-lg
-                  text-[#91c3fd]/60
-                  hover:text-[#91c3fd]
-                  hover:bg-[#5048e5]/5
-                  transition
-                "
-                aria-label={showPassword ? "Hide password" : "Show password"}
-              >
-                {showPassword ? (
-                  <EyeOff className="w-4 h-4" />
-                ) : (
-                  <Eye className="w-4 h-4" />
-                )}
-              </button>
-            </div>
-
-            {/* Terms & Conditions */}
-            <div className="mt-4 flex items-start gap-2 text-xs text-[#91c3fd]/70">
-              <input
-                type="checkbox"
-                id="terms"
-                checked={acceptedTerms}
-                onChange={(e) => {
-                  setFormError("");
-                  setAcceptedTerms(e.target.checked);
-                }}
-                className="mt-1 accent-[#5048e5]"
-              />
-
-              <label htmlFor="terms" className="leading-snug">
-                I agree to the{" "}
-                <Link
-                  to="/terms"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-[#91c3fd] underline hover:text-white"
-                >
-                  Terms & Conditions
-                </Link>{" "}
-                of EmoMate and understand this is not a medical service.
-              </label>
-            </div>
-
-            {formError && (
-              <p
-                role="alert"
-                className="mt-4 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300"
-              >
-                {formError}
-              </p>
-            )}
+          <div className="mt-2 flex items-center gap-2">
+            <input
+              id="signup-username"
+              name="username"
+              type="text"
+              autoComplete="username"
+              value={formData.username}
+              placeholder={generating ? "Generating alias…" : "e.g. SilentMoon421"}
+              onChange={(e) => {
+                setFormError("");
+                setFormData((prev) => ({ ...prev, username: e.target.value }));
+              }}
+              className="sanctuary-input h-11 flex-1 px-4 text-sm font-mono-label"
+            />
 
             <button
-              type="submit"
-              disabled={
-                !acceptedTerms ||
-                isTakenCurrent ||
-                isCheckingCurrent ||
-                generating ||
-                submitting
-              }
-              className="
-                emomate-primary-btn
-                w-full h-11 mt-6
-                rounded-xl
-                text-white text-sm font-medium
-                disabled:opacity-50 disabled:cursor-not-allowed
-              "
+              type="button"
+              onClick={generateUsername}
+              disabled={generating || submitting}
+              aria-label="Generate anonymous name"
+              title="Generate anonymous name"
+              className="sanctuary-ghost-btn flex h-11 w-11 items-center justify-center rounded-xl disabled:opacity-50"
             >
-              {submitting ? "Creating account…" : "Enter anonymously"}
+              <RefreshCw
+                className={`h-4 w-4 text-[#7fb5a4] ${
+                  generating ? "animate-spin" : ""
+                }`}
+              />
             </button>
-          </form>
+          </div>
 
-          {/* Footer */}
-          <p className="text-center text-xs text-[#91c3fd]/60 mt-4">
-            Already have a name?{" "}
-            <Link to="/login" className="text-[#91c3fd] hover:underline">
+          <div className="mt-2 min-h-4 text-xs">
+            {trimmedUsername.length > 0 && !usernameCheck.valid && (
+              <span className="text-[#e6b88a]">{usernameCheck.error}</span>
+            )}
+            {isCheckingCurrent && (
+              <span className="text-[#98a3a1]">Checking availability…</span>
+            )}
+            {!isCheckingCurrent && isAvailableCurrent && (
+              <span className="text-[#6ee7b7]">Available</span>
+            )}
+            {!isCheckingCurrent && isTakenCurrent && (
+              <span className="text-[#f28482]">Already taken</span>
+            )}
+            {!isCheckingCurrent && checkErrorCurrent && (
+              <span className="text-[#e6b88a]">{checkErrorCurrent}</span>
+            )}
+          </div>
+
+          <label
+            htmlFor="signup-password"
+            className="mt-5 block text-xs font-medium text-[#98a3a1]"
+          >
+            Create a password
+          </label>
+
+          <div className="relative mt-2">
+            <input
+              id="signup-password"
+              type={showPassword ? "text" : "password"}
+              name="password"
+              autoComplete="new-password"
+              value={formData.password}
+              onChange={(e) => {
+                setFormError("");
+                setFormData((prev) => ({ ...prev, password: e.target.value }));
+              }}
+              placeholder="At least 6 characters"
+              className="sanctuary-input h-11 w-full px-4 pr-12 text-sm"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((prev) => !prev)}
+              aria-label={showPassword ? "Hide password" : "Show password"}
+              className="absolute right-2 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-[#98a3a1] hover:text-[#f2ede4]"
+            >
+              {showPassword ? (
+                <EyeOff className="h-4 w-4" />
+              ) : (
+                <Eye className="h-4 w-4" />
+              )}
+            </button>
+          </div>
+
+          <div className="mt-5 flex items-start gap-2.5 text-xs text-[#98a3a1]">
+            <input
+              type="checkbox"
+              id="terms"
+              checked={acceptedTerms}
+              onChange={(e) => {
+                setFormError("");
+                setAcceptedTerms(e.target.checked);
+              }}
+              className="mt-0.5 accent-[#7fb5a4]"
+            />
+            <label htmlFor="terms" className="leading-snug">
+              I agree to the{" "}
+              <Link
+                to="/terms"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[#7fb5a4] underline"
+              >
+                Terms &amp; Conditions
+              </Link>{" "}
+              and understand EmoMate is peer support, not a medical service.
+            </label>
+          </div>
+
+          {formError && (
+            <p
+              role="alert"
+              className="mt-4 rounded-xl border border-[#f28482]/40 bg-[#f28482]/10 px-3.5 py-2.5 text-xs text-[#f28482]"
+            >
+              {formError}
+            </p>
+          )}
+
+          <button
+            type="submit"
+            disabled={
+              !acceptedTerms ||
+              isTakenCurrent ||
+              isCheckingCurrent ||
+              generating ||
+              submitting
+            }
+            className="emomate-primary-btn mt-6 h-11 w-full rounded-full text-sm"
+          >
+            {submitting ? "Creating sanctuary…" : "Enter anonymously"}
+          </button>
+        </form>
+
+        <div className="mt-6 pt-5 border-t border-[rgba(232,224,210,0.08)] flex flex-col gap-2 text-center text-xs text-[#98a3a1]">
+          <p>
+            Already have an alias?{" "}
+            <Link to="/login" className="text-[#7fb5a4] hover:underline">
               Sign in
+            </Link>
+          </p>
+          <p>
+            Are you a listener?{" "}
+            <Link to="/listener-login" className="text-[#e6b88a] hover:underline">
+              Listener sign in
             </Link>
           </p>
         </div>

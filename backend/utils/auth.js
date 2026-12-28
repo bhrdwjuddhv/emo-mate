@@ -110,3 +110,38 @@ export const attachOptionalUser = (req, _res, next) => {
   }
   return next();
 };
+
+export const requireRole = (...allowedRoles) => (req, res, next) => {
+  if (!req.user || !allowedRoles.includes(req.user.role)) {
+    return res.status(403).json({ error: "Access denied" });
+  }
+  return next();
+};
+
+const safeEquals = (a, b) => {
+  const bufA = Buffer.from(String(a), "utf8");
+  const bufB = Buffer.from(String(b), "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+};
+
+export const requireAdminKey = (req, res, next) => {
+  const configuredKey = process.env.ADMIN_KEY?.trim();
+  if (!configuredKey) {
+    return res
+      .status(503)
+      .json({ error: "ADMIN_KEY is not configured on the server yet." });
+  }
+
+  const provided =
+    req.headers["x-admin-key"] || extractBearerToken(req.headers.authorization);
+  if (typeof provided !== "string" || !provided.trim()) {
+    return res.status(401).json({ error: "Admin key required" });
+  }
+
+  if (!safeEquals(provided.trim(), configuredKey)) {
+    return res.status(401).json({ error: "Invalid admin key" });
+  }
+
+  return next();
+};

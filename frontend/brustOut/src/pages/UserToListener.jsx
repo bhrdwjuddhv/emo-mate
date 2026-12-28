@@ -14,6 +14,7 @@ import ReportModal from "@/components/ReportModal";
 
 export default function UserToListener() {
   const [reportOpen, setReportOpen] = useState(false);
+
   const listener = {
     id: "L-001",
     name: "Listener L-001",
@@ -26,12 +27,6 @@ You can talk about stress, loneliness, overthinking, or anything that feels heav
 Your feelings are valid, and you are not alone here.`,
   };
 
-  const stats = [
-    { label: "Felt lighter after sharing", value: 82 },
-    { label: "Felt understood", value: 91 },
-    { label: "Would listen again", value: 76 },
-  ];
-
   const similarListeners = [
     "Calm listener • Night support",
     "Empathetic • Relationship talks",
@@ -39,32 +34,34 @@ Your feelings are valid, and you are not alone here.`,
   ];
 
   return (
-    <div className="min-h-screen bg-[#020517] px-4 py-8">
+    <div className="min-h-[calc(100vh-5rem)] px-4 py-10">
       <div className="max-w-5xl mx-auto space-y-6">
-        <Card className="p-6 bg-[#0f1729] border border-[#5048e5]/20">
+        <Card className="sanctuary-card p-6 border-[rgba(232,224,210,0.1)]">
           <div className="flex flex-col md:flex-row gap-6">
-            <Avatar className="w-28 h-28 border-2 border-[#91c3fd]">
+            <Avatar className="w-24 h-24 border-2 border-[#7fb5a4]">
               <AvatarImage src="/avatar.webp" alt={listener.name} />
-              <AvatarFallback className="bg-[#5048e5] text-[#91c3fd]">
+              <AvatarFallback className="bg-[#1c2427] text-[#e6b88a]">
                 LI
               </AvatarFallback>
             </Avatar>
 
             <div className="flex-1">
-              <h1 className="text-2xl font-bold text-white">{listener.name}</h1>
+              <h1 className="font-display text-3xl text-[#f2ede4]">
+                {listener.name}
+              </h1>
 
               <div className="flex items-center gap-1 mt-2">
                 {[...Array(listener.rating)].map((_, i) => (
                   <Star
                     key={i}
-                    className="w-5 h-5 fill-current text-[#91c3fd]"
+                    className="w-4 h-4 fill-[#e6b88a] text-[#e6b88a]"
                   />
                 ))}
               </div>
 
-              <p className="mt-3 text-slate-300">{listener.tagline}</p>
+              <p className="mt-3 text-[#98a3a1] text-sm">{listener.tagline}</p>
 
-              <div className="flex gap-3 mt-4">
+              <div className="flex gap-2.5 mt-4">
                 {[
                   {
                     icon: <MessageCircle className="h-4 w-4" />,
@@ -84,7 +81,7 @@ Your feelings are valid, and you are not alone here.`,
                     size="icon"
                     variant="outline"
                     aria-label={action.label}
-                    className="border-[#91c3fd]/60 bg-transparent text-[#91c3fd] hover:bg-[#5048e5] hover:border-[#5048e5] hover:text-white"
+                    className="border-[rgba(232,224,210,0.16)] bg-[#0e1315] text-[#7fb5a4] hover:border-[#7fb5a4] hover:bg-[#7fb5a4]/15"
                   >
                     {action.icon}
                   </Button>
@@ -94,59 +91,34 @@ Your feelings are valid, and you are not alone here.`,
           </div>
         </Card>
 
-        {/* DESCRIPTION */}
-        <Card className="p-6 bg-[#0f1729] border border-[#5048e5]/20">
-          <h2 className="text-xl font-semibold text-[#91c3fd] mb-3">
-            Listener Description
+        <Card className="sanctuary-card p-6 border-[rgba(232,224,210,0.1)]">
+          <h2 className="font-display text-2xl text-[#f2ede4] mb-3">
+            About this listener
           </h2>
-          <p className="text-slate-200 leading-relaxed whitespace-pre-line">
+          <p className="text-[#98a3a1] text-sm leading-relaxed whitespace-pre-line">
             {listener.about}
           </p>
         </Card>
 
-        {/* PREMIUM LOCKED */}
-        <Card className="p-6 relative overflow-hidden bg-[#0f1729] border border-[#5048e5]/20">
+        <Card className="sanctuary-card p-6 border-[rgba(232,224,210,0.1)]">
           <div className="flex items-center justify-between gap-4">
             <div>
-              <h2 className="text-[#91c3fd] font-semibold">
+              <h2 className="font-display text-xl text-[#f2ede4]">
                 Extended Call Sessions
               </h2>
-              <p className="text-sm text-slate-400 mt-1">
-                Priority voice &amp; video sessions are available with Premium.
+              <p className="text-sm text-[#98a3a1] mt-1">
+                Priority voice &amp; video sessions are coming with Premium.
               </p>
             </div>
-            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#5048e5]/40 bg-[#5048e5]/20 px-3 py-1 text-xs font-medium text-[#91c3fd]">
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#e6b88a]/40 bg-[#e6b88a]/12 px-3 py-1 font-mono-label text-[11px] text-[#e6b88a]">
               <Lock className="h-3.5 w-3.5" />
               Premium
             </span>
           </div>
         </Card>
 
-        {/* STATS */}
-        <Card className="p-6 bg-[#0f1729] border border-[#5048e5]/20">
-          <h2 className="text-[#91c3fd] font-semibold mb-4">
-            Emotional Impact
-          </h2>
-
-          {stats.map((item) => (
-            <div key={item.label} className="mb-4 last:mb-0">
-              <div className="flex justify-between text-sm text-white mb-1">
-                <span>{item.label}</span>
-                <span>{item.value}%</span>
-              </div>
-              <div className="w-full h-2 bg-[#020517] rounded-full overflow-hidden">
-                <div
-                  className="h-2 rounded-full bg-linear-to-r from-[#5048e5] to-[#91c3fd]"
-                  style={{ width: `${item.value}%` }}
-                />
-              </div>
-            </div>
-          ))}
-        </Card>
-
-        {/* SIMILAR */}
-        <Card className="p-6 bg-[#0f1729] border border-[#5048e5]/20">
-          <h2 className="text-[#91c3fd] font-semibold mb-4">
+        <Card className="sanctuary-card p-6 border-[rgba(232,224,210,0.1)]">
+          <h2 className="font-display text-2xl text-[#f2ede4] mb-4">
             Similar Listeners
           </h2>
 
@@ -154,12 +126,12 @@ Your feelings are valid, and you are not alone here.`,
             {similarListeners.map((text) => (
               <div
                 key={text}
-                className="flex flex-col justify-between p-4 rounded-xl bg-[#020517] border border-[#5048e5]/20"
+                className="flex flex-col justify-between p-4 rounded-2xl bg-[#0e1315] border border-[rgba(232,224,210,0.1)]"
               >
-                <p className="text-slate-200 text-sm">{text}</p>
+                <p className="text-[#f2ede4]/90 text-sm">{text}</p>
                 <Button
                   disabled
-                  className="mt-4 w-full bg-[#5048e5]/15 text-[#91c3fd]/70"
+                  className="mt-4 w-full bg-[#1c2427] text-[#98a3a1]"
                 >
                   Coming soon
                 </Button>
@@ -168,23 +140,24 @@ Your feelings are valid, and you are not alone here.`,
           </div>
         </Card>
 
-        {/* SAFETY */}
-        <Card className="p-6 bg-[#0f1729] border border-[#5048e5]/20">
+        <Card className="sanctuary-card p-6 border-[rgba(232,224,210,0.1)]">
           <div className="flex flex-wrap justify-between items-center gap-3 mb-3">
-            <h2 className="text-[#91c3fd] font-semibold">Safety &amp; Trust</h2>
+            <h2 className="font-display text-xl text-[#f2ede4]">
+              Safety &amp; Trust
+            </h2>
             <button
               type="button"
               onClick={() => setReportOpen(true)}
-              className="inline-flex items-center gap-2 border border-red-500/70 bg-transparent text-red-400 hover:bg-red-500 hover:text-white rounded-lg px-4 py-2 text-sm font-medium transition-colors"
+              className="inline-flex items-center gap-2 border border-[#f28482]/60 bg-transparent text-[#f28482] hover:bg-[#f28482] hover:text-[#1a0d0d] rounded-full px-4 py-2 text-xs font-medium transition-colors"
             >
               <AlertCircle className="w-4 h-4" />
               Report
             </button>
           </div>
 
-          <p className="text-slate-400 text-sm">
-            Listeners are not professionals. This platform is for emotional
-            support only.
+          <p className="text-[#98a3a1] text-sm">
+            Listeners are vetted peers, not licensed clinicians. This platform is
+            for emotional support only.
           </p>
         </Card>
       </div>

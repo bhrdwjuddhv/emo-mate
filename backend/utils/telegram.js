@@ -49,6 +49,8 @@ const isPublicHttpsUrl = (url) => {
 export const sendTelegramCallInvite = async ({
   roomId,
   callerName,
+  topic,
+  language,
   joinUrl,
   fetchImpl = fetch,
 }) => {
@@ -60,15 +62,20 @@ export const sendTelegramCallInvite = async ({
   }
 
   const timestamp = new Date().toISOString().replace("T", " ").slice(0, 16) + " UTC";
-  const text = [
-    "<b>EmoMate Call Request</b>",
+  const lines = [
+    "<b>EmoMate Support Request</b>",
     "",
     `<b>User:</b> ${escapeHtml(callerName || "Anonymous")}`,
+  ];
+  if (topic) lines.push(`<b>Topic:</b> ${escapeHtml(topic)}`);
+  if (language) lines.push(`<b>Language:</b> ${escapeHtml(language)}`);
+  lines.push(
     `<b>Room:</b> <code>${escapeHtml(roomId)}</code>`,
     `<b>Time:</b> ${escapeHtml(timestamp)}`,
     "",
-    `Join link: ${escapeHtml(joinUrl)}`,
-  ].join("\n");
+    `Join link: ${escapeHtml(joinUrl)}`
+  );
+  const text = lines.join("\n");
 
   const endpoint = `${TELEGRAM_API_BASE}/bot${botToken}/sendMessage`;
   const includeButton = isPublicHttpsUrl(joinUrl);
@@ -111,4 +118,50 @@ export const sendTelegramCallInvite = async ({
   const failedCount = results.length - sentCount;
 
   return { sentCount, failedCount, total: results.length };
+};
+
+export const sendTelegramReportAlert = async ({
+  reason,
+  details,
+  roomId,
+  listenerId,
+  fetchImpl = fetch,
+}) => {
+  const botToken = getTelegramBotToken();
+  const chatIds = getTelegramChatIds();
+  if (!botToken || chatIds.length === 0) {
+    return { sentCount: 0, failedCount: 0, total: 0 };
+  }
+
+  const lines = [
+    "<b>EmoMate Safety Report</b>",
+    "",
+    `<b>Reason:</b> ${escapeHtml(reason)}`,
+  ];
+  if (roomId) lines.push(`<b>Room:</b> <code>${escapeHtml(roomId)}</code>`);
+  if (listenerId) lines.push(`<b>Listener:</b> <code>${escapeHtml(listenerId)}</code>`);
+  if (details) lines.push(`<b>Details:</b> ${escapeHtml(details.slice(0, 400))}`);
+  const text = lines.join("\n");
+  const endpoint = `${TELEGRAM_API_BASE}/bot${botToken}/sendMessage`;
+
+  const results = await Promise.allSettled(
+    chatIds.map(async (chatId) => {
+      const response = await fetchImpl(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text,
+          parse_mode: "HTML",
+          disable_web_page_preview: true,
+        }),
+        signal: AbortSignal.timeout(TELEGRAM_REQUEST_TIMEOUT_MS),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return chatId;
+    })
+  );
+
+  const sentCount = results.filter((r) => r.status === "fulfilled").length;
+  return { sentCount, failedCount: results.length - sentCount, total: results.length };
 };

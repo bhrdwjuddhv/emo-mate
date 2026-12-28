@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Eye, EyeOff, Sprout } from "lucide-react";
+import { Eye, EyeOff, Moon } from "lucide-react";
 import {
   api,
   buildApiUrl,
@@ -57,6 +57,7 @@ export default function Login() {
       setAuthSession({
         username: loggedInUsername.trim(),
         token,
+        role: "user",
       });
 
       navigate("/user-home");
@@ -68,40 +69,38 @@ export default function Login() {
   };
 
   return (
-    <div className="min-h-screen bg-[#020517] flex items-center justify-center px-4">
-      <div className="flex flex-col lg:flex-row items-center gap-24 w-full max-w-6xl">
-        {/* LOGIN CARD */}
+    <div className="min-h-[calc(100vh-5rem)] flex items-center justify-center px-4 py-12">
+      <div className="mx-auto grid w-full max-w-5xl grid-cols-1 lg:grid-cols-12 gap-10 items-center">
+        <div className="lg:col-span-6 hidden lg:block space-y-6 pr-6">
+          <p className="sanctuary-eyebrow">Welcome back</p>
+          <h1 className="font-display text-5xl leading-[1.08] text-[#f2ede4]">
+            Your quiet corner is{" "}
+            <span className="italic text-[#e6b88a]">still waiting.</span>
+          </h1>
+          <p className="text-base text-[#98a3a1] leading-relaxed max-w-md">
+            Step back in with your anonymous alias. Choose what’s on your mind,
+            pick a language, and connect with a listener who actually listens.
+          </p>
+        </div>
+
         <form
           onSubmit={handleLogin}
           noValidate
-          className="
-            bg-[#0f1729]
-            text-white
-            rounded-2xl
-            w-full max-w-md
-            border border-[#5048e5]/20
-            p-10
-            shadow-2xl
-          "
+          className="lg:col-span-6 sanctuary-card mx-auto w-full max-w-md p-8 sm:p-10"
         >
-          {/* Header */}
-          <div className="text-center mb-8">
-            <div className="flex justify-center mb-4">
-              <div className="w-12 h-12 flex items-center justify-center rounded-xl bg-[#5048e5]/20 text-[#91c3fd]">
-                <Sprout className="w-6 h-6" />
-              </div>
+          <div className="mb-8 text-center">
+            <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-[#e6b88a]/30 bg-[#e6b88a]/12 text-[#e6b88a]">
+              <Moon className="h-5 w-5" />
             </div>
-
-            <h2 className="text-xl font-semibold text-white">Welcome back</h2>
-            <p className="text-sm text-[#91c3fd]/70 mt-1">
-              Enter using your anonymous name
+            <h2 className="font-display text-2xl text-[#f2ede4]">Sign in</h2>
+            <p className="mt-1 text-sm text-[#98a3a1]">
+              Enter using your anonymous alias
             </p>
           </div>
 
-          {/* USERNAME */}
           <label
             htmlFor="login-username"
-            className="block mb-2 text-sm text-[#91c3fd]/80"
+            className="block mb-2 text-xs font-medium text-[#98a3a1]"
           >
             Anonymous name
           </label>
@@ -116,27 +115,15 @@ export default function Login() {
               setFormData((prev) => ({ ...prev, username: e.target.value }));
             }}
             placeholder="e.g. SilentMoon421"
-            className="
-              w-full mb-6
-              px-4 py-3
-              rounded-xl
-              bg-[#020517]
-              text-white placeholder:text-[#91c3fd]/50
-              border border-[#5048e5]/30
-              focus:border-[#91c3fd]
-              focus:ring-4 focus:ring-[#5048e5]/30
-              outline-none
-            "
+            className="sanctuary-input mb-5 h-11 w-full px-4 text-sm font-mono-label"
           />
 
-          {/* PASSWORD */}
           <label
             htmlFor="login-password"
-            className="block mb-2 text-sm text-[#91c3fd]/80"
+            className="block mb-2 text-xs font-medium text-[#98a3a1]"
           >
             Password
           </label>
-
           <div className="relative mb-6">
             <input
               id="login-password"
@@ -149,38 +136,18 @@ export default function Login() {
                 setFormData((prev) => ({ ...prev, password: e.target.value }));
               }}
               placeholder="Only you will know this"
-              className="
-                w-full h-11 px-4 pr-12
-                rounded-xl
-                bg-[#020517]
-                text-white placeholder:text-[#91c3fd]/50
-                border border-[#5048e5]/30
-                focus:border-[#91c3fd]
-                focus:ring-4 focus:ring-[#5048e5]/30
-                outline-none
-              "
+              className="sanctuary-input h-11 w-full px-4 pr-12 text-sm"
             />
-
-            {/* Eye toggle */}
             <button
               type="button"
               onClick={() => setShowPassword((prev) => !prev)}
               aria-label={showPassword ? "Hide password" : "Show password"}
-              className="
-                absolute right-2 top-1/2 -translate-y-1/2
-                w-8 h-8
-                flex items-center justify-center
-                rounded-lg
-                text-[#91c3fd]/60
-                hover:text-[#91c3fd]
-                hover:bg-[#5048e5]/10
-                transition
-              "
+              className="absolute right-2 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-[#98a3a1] hover:text-[#f2ede4]"
             >
               {showPassword ? (
-                <EyeOff className="w-4 h-4" />
+                <EyeOff className="h-4 w-4" />
               ) : (
-                <Eye className="w-4 h-4" />
+                <Eye className="h-4 w-4" />
               )}
             </button>
           </div>
@@ -188,52 +155,35 @@ export default function Login() {
           {error && (
             <p
               role="alert"
-              className="mb-4 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300"
+              className="mb-4 rounded-xl border border-[#f28482]/40 bg-[#f28482]/10 px-3.5 py-2.5 text-xs text-[#f28482]"
             >
               {error}
             </p>
           )}
 
-          {/* LOGIN BUTTON */}
           <button
             type="submit"
             disabled={submitting}
-            className="
-              emomate-primary-btn
-              w-full h-11
-              rounded-xl
-              text-white font-medium
-              transition
-              disabled:opacity-50 disabled:cursor-not-allowed
-            "
+            className="emomate-primary-btn h-11 w-full rounded-full text-sm"
           >
             {submitting ? "Signing in…" : "Enter anonymously"}
           </button>
 
-          {/* FOOTER */}
-          <p className="text-center text-xs text-[#91c3fd]/60 mt-6">
-            New here?{" "}
-            <Link to="/signup" className="text-[#91c3fd] hover:underline">
-              Create an anonymous name
-            </Link>
-          </p>
+          <div className="mt-6 pt-5 border-t border-[rgba(232,224,210,0.08)] flex flex-col gap-2 text-center text-xs text-[#98a3a1]">
+            <p>
+              New here?{" "}
+              <Link to="/signup" className="text-[#7fb5a4] hover:underline">
+                Create an anonymous alias
+              </Link>
+            </p>
+            <p>
+              Are you a listener?{" "}
+              <Link to="/listener-login" className="text-[#e6b88a] hover:underline">
+                Listener sign in
+              </Link>
+            </p>
+          </div>
         </form>
-
-        {/* IMAGE */}
-        <img
-          src="/dashboard.webp"
-          alt="EmoMate dashboard preview"
-          className="
-            hidden lg:block
-            h-auto
-            w-160 max-w-full
-            rounded-2xl
-            border border-[#5048e5]/20
-            shadow-2xl shadow-[#5048e5]/10
-            transition-transform duration-500 ease-out
-            hover:scale-[1.02]
-          "
-        />
       </div>
     </div>
   );
