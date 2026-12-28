@@ -1,6 +1,17 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowRight, Globe, HeartHandshake, Sparkles, Trash2 } from "lucide-react";
+import {
+  ArrowRight,
+  Clock,
+  Globe,
+  Heart,
+  HeartHandshake,
+  History,
+  Sparkles,
+  Star,
+  Trash2,
+  X,
+} from "lucide-react";
 import {
   api,
   buildApiUrl,
@@ -14,6 +25,15 @@ import {
   SUPPORT_TOPICS,
 } from "../lib/api";
 import socket from "../socket/socket.jsx";
+import InstallPwaButton from "../components/InstallPwaButton";
+
+const formatDuration = (seconds) => {
+  if (typeof seconds !== "number" || seconds < 0) return "—";
+  if (seconds < 60) return `${seconds}s`;
+  const mins = Math.floor(seconds / 60);
+  const rem = seconds % 60;
+  return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+};
 
 const createRoomId = () =>
   typeof crypto !== "undefined" && crypto.randomUUID
@@ -32,6 +52,10 @@ const UserDashboard = () => {
     languages: [],
   });
   const [starting, setStarting] = useState(false);
+  const [sessions, setSessions] = useState([]);
+  const [favoriteListeners, setFavoriteListeners] = useState([]);
+  const [preferredListener, setPreferredListener] = useState(null);
+  const [favBusyId, setFavBusyId] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
@@ -81,10 +105,71 @@ const UserDashboard = () => {
     };
   }, []);
 
-  const handleStartRoom = async () => {
+  const loadUserHistory = useCallback(async () => {
+    if (!getStoredToken()) return;
+    try {
+      const res = await api.get(buildApiUrl("/user/sessions"), {
+        headers: getAuthHeaders(),
+      });
+      if (Array.isArray(res?.data?.sessions)) {
+        setSessions(res.data.sessions);
+      }
+      if (Array.isArray(res?.data?.favoriteListeners)) {
+        setFavoriteListeners(res.data.favoriteListeners);
+      }
+    } catch {
+      // Non-blocking
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!username) return;
+    loadUserHistory();
+  }, [username, loadUserHistory]);
+
+  const handleToggleFavorite = async (listenerId) => {
+    if (!listenerId || favBusyId) return;
+    const isFav = favoriteListeners.some(
+      (fav) => String(fav.id) === String(listenerId)
+    );
+    setFavBusyId(listenerId);
+    try {
+      if (isFav) {
+        await api.delete(
+          buildApiUrl(`/user/favorites/${encodeURIComponent(listenerId)}`),
+          { headers: getAuthHeaders() }
+        );
+        setFavoriteListeners((prev) =>
+          prev.filter((fav) => String(fav.id) !== String(listenerId))
+        );
+        if (preferredListener && String(preferredListener.id) === String(listenerId)) {
+          setPreferredListener(null);
+        }
+      } else {
+        const res = await api.post(
+          buildApiUrl("/user/favorites"),
+          { listenerId },
+          { headers: getAuthHeaders() }
+        );
+        if (res?.data?.listener) {
+          setFavoriteListeners((prev) => [
+            res.data.listener,
+            ...prev.filter((fav) => String(fav.id) !== String(listenerId)),
+          ]);
+        }
+      }
+    } catch {
+      // Keep existing state unchanged on error
+    } finally {
+      setFavBusyId("");
+    }
+  };
+
+  const handleStartRoom = async (overrideListener = null) => {
     if (!username || starting) return;
     setStarting(true);
 
+    const targetListener = overrideListener || preferredListener;
     const roomId = createRoomId();
     let notified = false;
     try {
@@ -94,6 +179,9 @@ const UserDashboard = () => {
           roomId,
           topic: selectedTopic,
           language: selectedLanguage,
+          ...(targetListener?.id
+            ? { preferredListenerId: String(targetListener.id) }
+            : {}),
         },
         { headers: getAuthHeaders() }
       );
@@ -144,21 +232,24 @@ const UserDashboard = () => {
             </h1>
           </div>
 
-          <div className="inline-flex w-fit items-center gap-2.5 rounded-full border border-[rgba(232,224,210,0.14)] bg-[#13191b] px-4 py-2 text-xs">
-            <span
-              className={`h-2 w-2 rounded-full ${
-                onlineInfo.onlineCount > 0
-                  ? "bg-[#6ee7b7] animate-pulse"
-                  : "bg-[#e6b88a]"
-              }`}
-            />
-            <span className="font-mono-label text-[#f2ede4]">
-              {onlineInfo.onlineCount > 0
-                ? `${onlineInfo.onlineCount} online now`
-                : onlineInfo.busyCount > 0
-                ? `${onlineInfo.busyCount} currently in a session`
-                : "Listeners alerted via Telegram"}
-            </span>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <InstallPwaButton />
+            <div className="inline-flex w-fit items-center gap-2.5 rounded-full border border-[rgba(232,224,210,0.14)] bg-[#13191b] px-4 py-2 text-xs">
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  onlineInfo.onlineCount > 0
+                    ? "bg-[#6ee7b7] animate-pulse"
+                    : "bg-[#e6b88a]"
+                }`}
+              />
+              <span className="font-mono-label text-[#f2ede4]">
+                {onlineInfo.onlineCount > 0
+                  ? `${onlineInfo.onlineCount} online now`
+                  : onlineInfo.busyCount > 0
+                  ? `${onlineInfo.busyCount} currently in a session`
+                  : "Listeners alerted via Telegram"}
+              </span>
+            </div>
           </div>
         </div>
 
@@ -225,6 +316,26 @@ const UserDashboard = () => {
             </div>
           </div>
 
+          {preferredListener && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#e6b88a]/35 bg-[#e6b88a]/10 px-4 py-2.5 text-xs">
+              <span className="text-[#f2ede4]">
+                Requesting{" "}
+                <strong className="text-[#e6b88a]">
+                  {preferredListener.fullname}
+                </strong>{" "}
+                first — if they&apos;re away, another approved listener can still join.
+              </span>
+              <button
+                type="button"
+                onClick={() => setPreferredListener(null)}
+                aria-label="Clear preferred listener"
+                className="text-[#98a3a1] hover:text-[#f2ede4]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
           {/* CTA */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-t border-[rgba(232,224,210,0.08)] pt-6">
             <div className="text-xs text-[#98a3a1]">
@@ -236,11 +347,11 @@ const UserDashboard = () => {
               <span className="text-[#7fb5a4] font-medium">
                 {selectedLanguage}
               </span>
-              . No messages are stored.
+              . No messages are stored — only session metadata.
             </div>
             <button
               type="button"
-              onClick={handleStartRoom}
+              onClick={() => handleStartRoom()}
               disabled={starting}
               className="emomate-primary-btn inline-flex items-center justify-center gap-2 rounded-full px-7 py-3 text-sm shrink-0"
             >
@@ -249,6 +360,159 @@ const UserDashboard = () => {
             </button>
           </div>
         </section>
+
+        {/* Favorite Listeners */}
+        {favoriteListeners.length > 0 && (
+          <section className="space-y-4">
+            <div className="flex items-center gap-2">
+              <Heart className="h-4 w-4 text-[#e6b88a]" />
+              <h2 className="font-display text-2xl text-[#f2ede4]">
+                Favorite listeners
+              </h2>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {favoriteListeners.map((fav) => (
+                <div
+                  key={fav.id}
+                  className="sanctuary-card p-5 flex flex-col justify-between gap-4"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="font-display text-lg text-[#f2ede4]">
+                        {fav.fullname}
+                      </p>
+                      <p className="mt-1 inline-flex items-center gap-1.5 text-xs text-[#98a3a1]">
+                        <span
+                          className={`h-2 w-2 rounded-full ${
+                            fav.availability === "online"
+                              ? "bg-[#6ee7b7]"
+                              : fav.availability === "busy"
+                              ? "bg-[#e6b88a]"
+                              : "bg-[#64748b]"
+                          }`}
+                        />
+                        {fav.availability === "online"
+                          ? "Online now"
+                          : fav.availability === "busy"
+                          ? "In a session"
+                          : "Offline"}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={favBusyId === fav.id}
+                      onClick={() => handleToggleFavorite(fav.id)}
+                      aria-label={`Remove ${fav.fullname} from favorites`}
+                      className="text-[#e6b88a] hover:opacity-75"
+                    >
+                      <Heart className="h-4 w-4 fill-[#e6b88a]" />
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPreferredListener(fav);
+                      handleStartRoom(fav);
+                    }}
+                    disabled={starting}
+                    className="sanctuary-ghost-btn w-full rounded-full py-2 text-xs text-[#f2ede4] hover:border-[#e6b88a]/60"
+                  >
+                    Request {fav.fullname} again
+                  </button>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Metadata-only Session History */}
+        {sessions.length > 0 && (
+          <section className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <History className="h-4 w-4 text-[#7fb5a4]" />
+                <h2 className="font-display text-2xl text-[#f2ede4]">
+                  Recent sessions
+                </h2>
+              </div>
+              <p className="text-xs text-[#98a3a1]">
+                Metadata only — no private messages are ever saved.
+              </p>
+            </div>
+            <div className="space-y-2.5">
+              {sessions.slice(0, 6).map((s) => {
+                const isFav =
+                  s.claimedBy &&
+                  favoriteListeners.some(
+                    (fav) => String(fav.id) === String(s.claimedBy)
+                  );
+                return (
+                  <div
+                    key={s.roomId}
+                    className="sanctuary-card px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-full border border-[#e6b88a]/35 bg-[#e6b88a]/12 px-2.5 py-0.5 text-[11px] text-[#e6b88a]">
+                          {s.topic || "Just vent"}
+                        </span>
+                        <span className="rounded-full border border-[#7fb5a4]/30 bg-[#7fb5a4]/10 px-2.5 py-0.5 text-[11px] text-[#7fb5a4]">
+                          {s.language || "English"}
+                        </span>
+                        <span className="font-mono-label text-[11px] text-[#98a3a1]">
+                          {new Date(s.createdAt).toLocaleDateString()}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-[#98a3a1]">
+                        <span>
+                          Listener:{" "}
+                          <span className="text-[#f2ede4]">
+                            {s.claimedByName || "Unclaimed"}
+                          </span>
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="h-3 w-3" />
+                          {formatDuration(s.durationSec)}
+                        </span>
+                        {typeof s.timeToListenerJoinSec === "number" && (
+                          <span>
+                            Joined in {formatDuration(s.timeToListenerJoinSec)}
+                          </span>
+                        )}
+                        {typeof s.rating === "number" && (
+                          <span className="inline-flex items-center gap-0.5 text-[#e6b88a]">
+                            <Star className="h-3 w-3 fill-[#e6b88a]" />
+                            {s.rating}/5
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {s.claimedBy && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={favBusyId === s.claimedBy}
+                          onClick={() => handleToggleFavorite(s.claimedBy)}
+                          className="sanctuary-ghost-btn inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs"
+                        >
+                          <Heart
+                            className={`h-3.5 w-3.5 ${
+                              isFav
+                                ? "fill-[#e6b88a] text-[#e6b88a]"
+                                : "text-[#98a3a1]"
+                            }`}
+                          />
+                          {isFav ? "Saved" : "Favorite"}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         {/* Quiet guidance cards */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">

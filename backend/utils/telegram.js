@@ -64,6 +64,7 @@ export const sendTelegramCallInvite = async ({
   callerName,
   topic,
   language,
+  preferredListenerName,
   joinUrl,
   fetchImpl = fetch,
 }) => {
@@ -82,6 +83,9 @@ export const sendTelegramCallInvite = async ({
   ];
   if (topic) lines.push(`<b>Topic:</b> ${escapeHtml(topic)}`);
   if (language) lines.push(`<b>Language:</b> ${escapeHtml(language)}`);
+  if (preferredListenerName) {
+    lines.push(`<b>Requested Listener:</b> ${escapeHtml(preferredListenerName)}`);
+  }
   lines.push(
     `<b>Room:</b> <code>${escapeHtml(roomId)}</code>`,
     `<b>Time:</b> ${escapeHtml(timestamp)}`,

@@ -3,7 +3,11 @@ import http from "http";
 import mongoose from "mongoose";
 import { Server } from "socket.io";
 
-import app, { connectDB } from "./config/app.js";
+import app, {
+  connectDB,
+  recordListenerJoinedSession,
+  recordSessionEnded,
+} from "./config/app.js";
 import initSocket from "./socket/socket.js";
 import { getJwtSecret } from "./utils/auth.js";
 import { corsOriginCheck } from "./utils/validation.js";
@@ -17,7 +21,10 @@ const io = new Server(server, {
 });
 
 app.set("io", io);
-initSocket(io);
+initSocket(io, {
+  onListenerJoined: (info) => recordListenerJoinedSession(info),
+  onSessionEnded: (info) => recordSessionEnded({ ...info, io }),
+});
 
 const PORT = Number(process.env.PORT) || 5000;
 

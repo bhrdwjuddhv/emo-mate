@@ -13,6 +13,14 @@ import Feedback, {
 } from "../schema/Feedback.schema.js";
 import Report, { REPORT_REASONS } from "../schema/Report.schema.js";
 import RoomRequest from "../schema/RoomRequest.schema.js";
+import PushSubscription from "../schema/PushSubscription.schema.js";
+import {
+  getVapidConfig,
+  isSafePushEndpoint,
+  isWebPushConfigured,
+  sendWebPushNotification,
+} from "../utils/webPush.js";
+import { getWarmupReply } from "../utils/warmupCompanion.js";
 import {
   attachOptionalUser,
   requireAdminKey,
@@ -149,11 +157,90 @@ const toPublicListener = (listener) => ({
   createdAt: listener.createdAt,
 });
 
+export const recordListenerJoinedSession = async ({
+  roomId,
+  listenerId,
+  listenerName,
+}) => {
+  if (!roomId || !ROOM_ID_PATTERN.test(roomId)) return null;
+  const doc = await RoomRequest.findOne({ roomId });
+  if (!doc || doc.listenerJoinedAt) return doc;
+
+  const now = new Date();
+  const createdMs = doc.createdAt ? new Date(doc.createdAt).getTime() : now.getTime();
+  const timeToListenerJoinSec = Math.max(0, Math.round((now.getTime() - createdMs) / 1000));
+  const updates = {
+    listenerJoinedAt: now,
+    timeToListenerJoinSec,
+    ...(doc.status === "waiting" ? { status: "claimed" } : {}),
+  };
+  if (listenerId && mongoose.Types.ObjectId.isValid(listenerId) && !doc.claimedBy) {
+    updates.claimedBy = listenerId;
+  }
+  if (listenerName && !doc.claimedByName) {
+    updates.claimedByName = String(listenerName).slice(0, 100);
+  }
+  if (!doc.claimedAt) {
+    updates.claimedAt = now;
+  }
+  return RoomRequest.findOneAndUpdate({ roomId }, updates, { new: true });
+};
+
+export const recordSessionEnded = async ({
+  roomId,
+  endedBy = "system",
+  io = null,
+}) => {
+  if (!roomId || !ROOM_ID_PATTERN.test(roomId)) return null;
+  const doc = await RoomRequest.findOne({ roomId });
+  if (!doc || doc.status === "completed") return doc;
+
+  const now = new Date();
+  const startRef = doc.listenerJoinedAt || doc.claimedAt || doc.createdAt || now;
+  const durationSec = Math.max(
+    0,
+    Math.round((now.getTime() - new Date(startRef).getTime()) / 1000)
+  );
+  const safeEndedBy = ["user", "listener", "system"].includes(endedBy)
+    ? endedBy
+    : "system";
+
+  const updated = await RoomRequest.findOneAndUpdate(
+    { roomId },
+    {
+      status: "completed",
+      endedAt: now,
+      completedAt: now,
+      durationSec,
+      endedBy: safeEndedBy,
+    },
+    { new: true }
+  );
+
+  if (io) {
+    io.to("listeners-lobby").emit("room-request-updated", {
+      roomId,
+      status: "completed",
+    });
+  }
+  return updated;
+};
+
+const toPublicFavoriteListener = (listener) => ({
+  id: listener._id,
+  fullname: listener.fullname,
+  availability: listener.availability || "offline",
+  languages: listener.languages || [],
+  comfortAreas: listener.comfortAreas || [],
+});
+
 export const createApp = ({
   sendCallInvite = sendTelegramCallInvite,
   sendReportAlert = sendTelegramReportAlert,
   sendLowRatingAlert = sendTelegramLowRatingAlert,
   sendPasswordResetAlert = sendTelegramPasswordResetAlert,
+  sendWebPush = sendWebPushNotification,
+  warmupReply = getWarmupReply,
 } = {}) => {
   const app = express();
 
@@ -214,6 +301,54 @@ export const createApp = ({
     message: "Too many password reset requests. Please try again later.",
   });
 
+  const warmupLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 25,
+    message: "Too many warm-up prompts sent. Please take a slow breath and try again shortly.",
+  });
+
+  const dispatchWebPushAlerts = async ({
+    roomId,
+    callerName,
+    topic,
+    language,
+    preferredListenerId,
+    joinUrl,
+  }) => {
+    if (!isWebPushConfigured()) return { sentCount: 0 };
+    try {
+      const subs = await PushSubscription.find({}).limit(200);
+      if (!Array.isArray(subs) || subs.length === 0) return { sentCount: 0 };
+
+      const results = await Promise.allSettled(
+        subs.map(async (sub) => {
+          const isPreferred =
+            preferredListenerId &&
+            String(sub.listenerId) === String(preferredListenerId);
+          const payload = {
+            title: isPreferred
+              ? "A returning user requested you"
+              : "New EmoMate Support Request",
+            body: `${callerName} · ${topic || "Just vent"} (${language || "English"})`,
+            url: joinUrl,
+            roomId,
+          };
+          const result = await sendWebPush(sub, payload);
+          if (result?.gone && sub._id) {
+            await PushSubscription.deleteOne({ _id: sub._id }).catch(() => {});
+          }
+          return result?.ok;
+        })
+      );
+      const sentCount = results.filter(
+        (r) => r.status === "fulfilled" && r.value
+      ).length;
+      return { sentCount };
+    } catch {
+      return { sentCount: 0 };
+    }
+  };
+
   const parsedCooldown = Number(process.env.CALL_INVITE_COOLDOWN_MS);
   const callInviteCooldownMs =
     Number.isFinite(parsedCooldown) && parsedCooldown > 0
@@ -240,9 +375,41 @@ export const createApp = ({
       database:
         mongoose.connection.readyState === 1 ? "connected" : "disconnected",
       telegramConfigured: isTelegramConfigured(),
+      webPushConfigured: isWebPushConfigured(),
+      aiWarmupConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
       uptimeSeconds: Math.floor(process.uptime()),
     });
   });
+
+  // Public VAPID key for listener Web Push subscriptions
+  app.get("/api/push/public-key", (_req, res) => {
+    const { publicKey } = getVapidConfig();
+    const configured = isWebPushConfigured();
+    return res.status(200).json({
+      configured,
+      publicKey: configured ? publicKey : null,
+    });
+  });
+
+  // Optional AI / guided warm-up companion while waiting for a human listener
+  app.post(
+    "/api/warmup-companion",
+    requireAuth,
+    warmupLimiter,
+    asyncHandler(async (req, res) => {
+      const body = isPlainObject(req.body) ? req.body : {};
+      const topic =
+        typeof body.topic === "string" && body.topic.trim()
+          ? body.topic.trim().slice(0, 60)
+          : "Just vent";
+      const message =
+        typeof body.message === "string" ? body.message.trim().slice(0, 600) : "";
+      const step = Number.isInteger(body.step) ? body.step : 0;
+
+      const result = await warmupReply({ topic, message, step });
+      return res.status(200).json(result);
+    })
+  );
 
   // WebRTC ICE server config (STUN defaults + optional TURN relay behind auth/invite)
   app.get("/api/ice-servers", requireAuthOrInvite, (_req, res) => {
@@ -447,6 +614,99 @@ export const createApp = ({
         deleted: true,
         message: "Your anonymous account has been deleted.",
       });
+    })
+  );
+
+  // User metadata-only session history & favorite listeners
+  app.get(
+    "/user/sessions",
+    requireAuth,
+    requireRole("user"),
+    asyncHandler(async (req, res) => {
+      const userId = req.user.sub;
+      if (!mongoose.Types.ObjectId.isValid(userId)) {
+        return res.status(400).json({ error: "Invalid user id" });
+      }
+
+      const [sessions, userDoc] = await Promise.all([
+        RoomRequest.find({ userId })
+          .select(
+            "roomId topic language status claimedBy claimedByName preferredListenerId preferredListenerName createdAt claimedAt listenerJoinedAt endedAt durationSec timeToListenerJoinSec rating"
+          )
+          .sort({ createdAt: -1 })
+          .limit(25),
+        User.findById(userId)
+          .select("favoriteListeners")
+          .populate({
+            path: "favoriteListeners",
+            match: { status: "approved", isActive: true },
+            select: "fullname availability languages comfortAreas",
+          }),
+      ]);
+
+      const favoriteListeners = Array.isArray(userDoc?.favoriteListeners)
+        ? userDoc.favoriteListeners
+            .filter(Boolean)
+            .map(toPublicFavoriteListener)
+        : [];
+
+      return res.status(200).json({
+        sessions,
+        favoriteListeners,
+      });
+    })
+  );
+
+  app.post(
+    "/user/favorites",
+    requireAuth,
+    requireRole("user"),
+    asyncHandler(async (req, res) => {
+      const body = isPlainObject(req.body) ? req.body : {};
+      const { listenerId } = body;
+      if (
+        typeof listenerId !== "string" ||
+        !mongoose.Types.ObjectId.isValid(listenerId)
+      ) {
+        return res.status(400).json({ error: "Invalid listenerId" });
+      }
+
+      const listener = await Listener.findOne({
+        _id: listenerId,
+        status: "approved",
+        isActive: true,
+      }).select("fullname availability languages comfortAreas");
+
+      if (!listener) {
+        return res.status(404).json({ error: "Listener not available" });
+      }
+
+      await User.findByIdAndUpdate(req.user.sub, {
+        $addToSet: { favoriteListeners: listener._id },
+      });
+
+      return res.status(200).json({
+        favorited: true,
+        listener: toPublicFavoriteListener(listener),
+      });
+    })
+  );
+
+  app.delete(
+    "/user/favorites/:listenerId",
+    requireAuth,
+    requireRole("user"),
+    asyncHandler(async (req, res) => {
+      const { listenerId } = req.params;
+      if (!mongoose.Types.ObjectId.isValid(listenerId)) {
+        return res.status(400).json({ error: "Invalid listenerId" });
+      }
+
+      await User.findByIdAndUpdate(req.user.sub, {
+        $pull: { favoriteListeners: listenerId },
+      });
+
+      return res.status(200).json({ favorited: false, listenerId });
     })
   );
 
@@ -840,6 +1100,115 @@ export const createApp = ({
     })
   );
 
+  // Listener metadata-only session history & KPI stats
+  app.get(
+    "/listener/sessions",
+    requireAuth,
+    requireRole("listener"),
+    asyncHandler(async (req, res) => {
+      const listenerId = req.user.sub;
+      const sessions = await RoomRequest.find({ claimedBy: listenerId })
+        .select(
+          "roomId callerName topic language status createdAt claimedAt listenerJoinedAt endedAt durationSec timeToListenerJoinSec rating"
+        )
+        .sort({ createdAt: -1 })
+        .limit(25);
+
+      const completed = sessions.filter((s) => s.status === "completed");
+      const joinTimes = sessions
+        .map((s) => s.timeToListenerJoinSec)
+        .filter((n) => typeof n === "number" && Number.isFinite(n));
+      const durations = completed
+        .map((s) => s.durationSec)
+        .filter((n) => typeof n === "number" && Number.isFinite(n));
+      const ratings = sessions
+        .map((s) => s.rating)
+        .filter((n) => typeof n === "number" && n >= 1 && n <= 5);
+
+      const avg = (arr) =>
+        arr.length > 0
+          ? Number((arr.reduce((sum, val) => sum + val, 0) / arr.length).toFixed(1))
+          : 0;
+
+      return res.status(200).json({
+        sessions,
+        stats: {
+          totalCompleted: completed.length,
+          avgTimeToJoinSec: Math.round(avg(joinTimes)),
+          avgDurationSec: Math.round(avg(durations)),
+          avgRating: avg(ratings),
+        },
+      });
+    })
+  );
+
+  // Save/update a Web Push subscription for an authenticated listener
+  app.post(
+    "/listener/push-subscribe",
+    requireAuth,
+    requireRole("listener"),
+    asyncHandler(async (req, res) => {
+      if (!isWebPushConfigured()) {
+        return res.status(503).json({
+          error: "Web Push notifications are not configured on the server yet.",
+        });
+      }
+
+      const body = isPlainObject(req.body) ? req.body : {};
+      const { endpoint, keys } = body;
+      if (
+        typeof endpoint !== "string" ||
+        endpoint.trim().length > 1024 ||
+        !isSafePushEndpoint(endpoint.trim())
+      ) {
+        return res.status(400).json({ error: "Invalid push subscription endpoint." });
+      }
+      if (
+        !isPlainObject(keys) ||
+        typeof keys.p256dh !== "string" ||
+        !keys.p256dh.trim() ||
+        typeof keys.auth !== "string" ||
+        !keys.auth.trim()
+      ) {
+        return res.status(400).json({ error: "Invalid push subscription keys." });
+      }
+
+      await PushSubscription.findOneAndUpdate(
+        { endpoint: endpoint.trim() },
+        {
+          listenerId: req.user.sub,
+          endpoint: endpoint.trim(),
+          keys: {
+            p256dh: keys.p256dh.trim().slice(0, 256),
+            auth: keys.auth.trim().slice(0, 128),
+          },
+          userAgent: String(req.headers["user-agent"] || "").slice(0, 300),
+        },
+        { upsert: true, new: true }
+      );
+
+      return res.status(201).json({ subscribed: true });
+    })
+  );
+
+  app.delete(
+    "/listener/push-unsubscribe",
+    requireAuth,
+    requireRole("listener"),
+    asyncHandler(async (req, res) => {
+      const body = isPlainObject(req.body) ? req.body : {};
+      const endpoint = typeof body.endpoint === "string" ? body.endpoint.trim() : "";
+      if (!endpoint) {
+        return res.status(400).json({ error: "Endpoint is required." });
+      }
+      await PushSubscription.deleteOne({
+        endpoint,
+        listenerId: req.user.sub,
+      });
+      return res.status(200).json({ subscribed: false });
+    })
+  );
+
   // Create or update a waiting room request with topic & language context
   app.post(
     "/rooms/request",
@@ -847,7 +1216,12 @@ export const createApp = ({
     roomInviteLimiter,
     asyncHandler(async (req, res) => {
       const body = isPlainObject(req.body) ? req.body : {};
-      const { roomId: rawRoomId, topic: rawTopic, language: rawLanguage } = body;
+      const {
+        roomId: rawRoomId,
+        topic: rawTopic,
+        language: rawLanguage,
+        preferredListenerId: rawPreferredId,
+      } = body;
 
       if (typeof rawRoomId !== "string" || !ROOM_ID_PATTERN.test(rawRoomId.trim())) {
         return res.status(400).json({
@@ -872,18 +1246,54 @@ export const createApp = ({
           ? req.user.sub
           : undefined;
 
+      let preferredListenerId;
+      let preferredListenerName;
+      if (
+        typeof rawPreferredId === "string" &&
+        rawPreferredId.trim() &&
+        mongoose.Types.ObjectId.isValid(rawPreferredId.trim())
+      ) {
+        const preferred = await Listener.findOne({
+          _id: rawPreferredId.trim(),
+          status: "approved",
+          isActive: true,
+        }).select("fullname");
+        if (preferred) {
+          preferredListenerId = preferred._id;
+          preferredListenerName = preferred.fullname;
+        }
+      }
+
+      const updatePayload = {
+        roomId,
+        userId,
+        callerName,
+        topic,
+        language,
+        status: "waiting",
+        createdAt: new Date(),
+        ...(preferredListenerId
+          ? { preferredListenerId, preferredListenerName }
+          : {}),
+        $unset: {
+          claimedBy: "",
+          claimedByName: "",
+          claimedAt: "",
+          listenerJoinedAt: "",
+          timeToListenerJoinSec: "",
+          endedAt: "",
+          completedAt: "",
+          durationSec: "",
+          endedBy: "",
+          ...(!preferredListenerId
+            ? { preferredListenerId: "", preferredListenerName: "" }
+            : {}),
+        },
+      };
+
       const request = await RoomRequest.findOneAndUpdate(
         { roomId },
-        {
-          roomId,
-          userId,
-          callerName,
-          topic,
-          language,
-          status: "waiting",
-          createdAt: new Date(),
-          $unset: { claimedBy: "", claimedByName: "", claimedAt: "" },
-        },
+        updatePayload,
         { new: true, upsert: true, setDefaultsOnInsert: true }
       );
 
@@ -892,37 +1302,62 @@ export const createApp = ({
         io.to("listeners-lobby").emit("room-request-updated", {
           roomId: request.roomId,
           status: request.status,
+          preferredListenerId: request.preferredListenerId || null,
         });
       }
 
-      // Automatically notify listeners via Telegram when a user opens a private room
+      // Automatically notify listeners via Telegram & Web Push when a user opens a private room
       let telegramNotified = false;
+      let webPushNotified = 0;
       const now = Date.now();
       const cooldownUntil = roomInviteTimestamps.get(roomId);
-      if (isTelegramConfigured() && (!cooldownUntil || now >= cooldownUntil)) {
+      const canNotify = !cooldownUntil || now >= cooldownUntil;
+      if (canNotify && (isTelegramConfigured() || isWebPushConfigured())) {
         const inviteToken = signRoomInviteToken({ roomId, role: "listener" });
         const joinUrl = `${getFrontendBaseUrl()}/room/${encodeURIComponent(
           roomId
         )}?name=Listener&invite=${encodeURIComponent(inviteToken)}`;
 
-        try {
-          const result = await sendCallInvite({
+        if (isTelegramConfigured()) {
+          try {
+            const result = await sendCallInvite({
+              roomId,
+              callerName,
+              topic,
+              language,
+              preferredListenerName,
+              joinUrl,
+            });
+            if (result && result.sentCount > 0) {
+              telegramNotified = true;
+            }
+          } catch {
+            // Non-blocking: room request still succeeds even if Telegram fails
+          }
+        }
+
+        if (isWebPushConfigured()) {
+          const pushRes = await dispatchWebPushAlerts({
             roomId,
             callerName,
             topic,
             language,
+            preferredListenerId,
             joinUrl,
           });
-          if (result && result.sentCount > 0) {
-            telegramNotified = true;
-            roomInviteTimestamps.set(roomId, now + callInviteCooldownMs);
-          }
-        } catch {
-          // Non-blocking: room request still succeeds even if Telegram fails
+          webPushNotified = pushRes.sentCount;
+        }
+
+        if (telegramNotified || webPushNotified > 0) {
+          roomInviteTimestamps.set(roomId, now + callInviteCooldownMs);
         }
       }
 
-      return res.status(201).json({ request, telegramNotified });
+      return res.status(201).json({
+        request,
+        telegramNotified,
+        webPushNotified,
+      });
     })
   );
 
@@ -955,12 +1390,56 @@ export const createApp = ({
         return res.status(400).json({ error: "Invalid roomId" });
       }
       const request = await RoomRequest.findOne({ roomId }).select(
-        "roomId status topic language claimedByName claimedAt createdAt"
+        "roomId status topic language claimedBy claimedByName preferredListenerId preferredListenerName claimedAt listenerJoinedAt timeToListenerJoinSec endedAt durationSec rating createdAt"
       );
       if (!request) {
         return res.status(200).json({ roomId, status: "unknown" });
       }
-      return res.status(200).json(request);
+      return res.status(200).json({
+        roomId: request.roomId,
+        status: request.status,
+        topic: request.topic,
+        language: request.language,
+        listenerId: request.claimedBy || null,
+        claimedByName: request.claimedByName || null,
+        preferredListenerId: request.preferredListenerId || null,
+        preferredListenerName: request.preferredListenerName || null,
+        claimedAt: request.claimedAt || null,
+        listenerJoinedAt: request.listenerJoinedAt || null,
+        timeToListenerJoinSec: request.timeToListenerJoinSec ?? null,
+        endedAt: request.endedAt || null,
+        durationSec: request.durationSec ?? null,
+        rating: request.rating ?? null,
+        createdAt: request.createdAt || null,
+      });
+    })
+  );
+
+  // Explicitly mark a session completed with duration metadata (no message content)
+  app.post(
+    "/rooms/:roomId/end",
+    requireAuthOrInvite,
+    asyncHandler(async (req, res) => {
+      const roomId = req.params.roomId?.trim();
+      if (!roomId || !ROOM_ID_PATTERN.test(roomId)) {
+        return res.status(400).json({ error: "Invalid roomId" });
+      }
+      if (!req.user && req.invite && req.invite.roomId !== roomId) {
+        return res.status(403).json({ error: "Invite token is not valid for this room" });
+      }
+
+      const endedBy =
+        req.user?.role === "listener" || req.invite ? "listener" : "user";
+      const updated = await recordSessionEnded({
+        roomId,
+        endedBy,
+        io: app.get("io"),
+      });
+
+      return res.status(200).json({
+        ended: true,
+        durationSec: updated?.durationSec ?? null,
+      });
     })
   );
 
@@ -1237,6 +1716,12 @@ export const createApp = ({
         });
         const saved = await feedback.save();
 
+        if (safeRoomId) {
+          Promise.resolve(
+            RoomRequest.findOneAndUpdate({ roomId: safeRoomId }, { rating })
+          ).catch(() => {});
+        }
+
         if (rating <= 2 && isAdminTelegramConfigured()) {
           Promise.resolve(
             sendLowRatingAlert({
@@ -1354,7 +1839,9 @@ export const createApp = ({
         openReports,
         totalFeedbacks,
         waitingRooms,
+        totalCompletedSessions,
         ratingAgg,
+        sessionAgg,
       ] = await Promise.all([
         Listener.countDocuments({ status: "pending" }),
         Listener.countDocuments({ status: "approved" }),
@@ -1367,8 +1854,18 @@ export const createApp = ({
         Report.countDocuments({ status: "open" }),
         Feedback.countDocuments({}),
         RoomRequest.countDocuments({ status: "waiting" }),
+        RoomRequest.countDocuments({ status: "completed" }),
         Feedback.aggregate([
           { $group: { _id: null, avgRating: { $avg: "$rating" } } },
+        ]),
+        RoomRequest.aggregate([
+          {
+            $group: {
+              _id: null,
+              avgTimeToJoinSec: { $avg: "$timeToListenerJoinSec" },
+              avgDurationSec: { $avg: "$durationSec" },
+            },
+          },
         ]),
       ]);
 
@@ -1380,10 +1877,31 @@ export const createApp = ({
         openReports,
         totalFeedbacks,
         waitingRooms,
+        totalCompletedSessions,
+        avgTimeToJoinSec: sessionAgg?.[0]?.avgTimeToJoinSec
+          ? Math.round(sessionAgg[0].avgTimeToJoinSec)
+          : 0,
+        avgDurationSec: sessionAgg?.[0]?.avgDurationSec
+          ? Math.round(sessionAgg[0].avgDurationSec)
+          : 0,
         avgRating: ratingAgg?.[0]?.avgRating
           ? Number(ratingAgg[0].avgRating.toFixed(1))
           : 0,
       });
+    })
+  );
+
+  app.get(
+    "/admin/sessions",
+    requireAdminKey,
+    asyncHandler(async (_req, res) => {
+      const sessions = await RoomRequest.find({})
+        .select(
+          "roomId callerName topic language status claimedByName preferredListenerName createdAt claimedAt listenerJoinedAt endedAt durationSec timeToListenerJoinSec rating endedBy"
+        )
+        .sort({ createdAt: -1 })
+        .limit(50);
+      return res.status(200).json({ sessions });
     })
   );
 

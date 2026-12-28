@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
+  Bell,
+  BellOff,
   Clock,
   Globe,
+  History,
   LogOut,
   MessageCircle,
   RefreshCw,
+  Star,
 } from "lucide-react";
 import {
   api,
@@ -17,7 +21,14 @@ import {
   setAuthSession,
   getStoredToken,
 } from "../lib/api";
+import {
+  getCurrentPushSubscription,
+  isWebPushSupported,
+  subscribeListenerToPush,
+  unsubscribeListenerFromPush,
+} from "../lib/webPush";
 import socket, { connectSocket } from "../socket/socket.jsx";
+import InstallPwaButton from "../components/InstallPwaButton";
 
 const AVAILABILITY_OPTIONS = [
   { key: "online", label: "Online", dot: "bg-[#6ee7b7]" },
@@ -32,6 +43,14 @@ const formatWait = (createdAt) => {
   return `${mins}m ago`;
 };
 
+const formatDuration = (seconds) => {
+  if (typeof seconds !== "number" || seconds <= 0) return "—";
+  if (seconds < 60) return `${seconds}s`;
+  const mins = Math.floor(seconds / 60);
+  const rem = seconds % 60;
+  return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+};
+
 export default function EmoMateDashboard() {
   const navigate = useNavigate();
   const [listener, setListener] = useState(() => getAuthenticatedListener());
@@ -39,6 +58,16 @@ export default function EmoMateDashboard() {
     () => getAuthenticatedListener()?.availability || "offline"
   );
   const [requests, setRequests] = useState([]);
+  const [recentSessions, setRecentSessions] = useState([]);
+  const [stats, setStats] = useState({
+    totalCompleted: 0,
+    avgTimeToJoinSec: 0,
+    avgDurationSec: 0,
+    avgRating: 0,
+  });
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushNotice, setPushNotice] = useState("");
   const [loading, setLoading] = useState(true);
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [claimingId, setClaimingId] = useState("");
@@ -52,9 +81,12 @@ export default function EmoMateDashboard() {
 
   const fetchDashboardData = useCallback(async () => {
     try {
-      const [meRes, reqRes] = await Promise.all([
+      const [meRes, reqRes, sesRes] = await Promise.all([
         api.get(buildApiUrl("/listener/me"), { headers: getAuthHeaders() }),
         api.get(buildApiUrl("/rooms/requests"), { headers: getAuthHeaders() }),
+        api
+          .get(buildApiUrl("/listener/sessions"), { headers: getAuthHeaders() })
+          .catch(() => null),
       ]);
 
       const freshListener = meRes?.data?.listener;
@@ -73,6 +105,12 @@ export default function EmoMateDashboard() {
       }
 
       setRequests(Array.isArray(reqRes?.data?.requests) ? reqRes.data.requests : []);
+      if (sesRes?.data) {
+        setRecentSessions(
+          Array.isArray(sesRes.data.sessions) ? sesRes.data.sessions : []
+        );
+        if (sesRes.data.stats) setStats(sesRes.data.stats);
+      }
       setError("");
     } catch (err) {
       if (err?.response?.status === 401 || err?.response?.status === 403) {
@@ -111,6 +149,38 @@ export default function EmoMateDashboard() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [Boolean(listener), fetchDashboardData]);
+
+  useEffect(() => {
+    if (!listener || !isWebPushSupported()) return;
+    let active = true;
+    getCurrentPushSubscription().then((sub) => {
+      if (active) setPushSubscribed(Boolean(sub));
+    });
+    return () => {
+      active = false;
+    };
+  }, [listener]);
+
+  const handleTogglePush = async () => {
+    if (pushBusy) return;
+    setPushBusy(true);
+    setPushNotice("");
+    try {
+      if (pushSubscribed) {
+        await unsubscribeListenerFromPush();
+        setPushSubscribed(false);
+        setPushNotice("Browser push alerts disabled.");
+      } else {
+        await subscribeListenerToPush();
+        setPushSubscribed(true);
+        setPushNotice("Native push alerts enabled on this device.");
+      }
+    } catch (err) {
+      setPushNotice(err?.message || "Could not update push notifications.");
+    } finally {
+      setPushBusy(false);
+    }
+  };
 
   const handleAvailabilityChange = async (nextStatus) => {
     if (updatingStatus || nextStatus === availability) return;
@@ -216,6 +286,30 @@ export default function EmoMateDashboard() {
               })}
             </div>
 
+            <InstallPwaButton />
+            {isWebPushSupported() && (
+              <button
+                type="button"
+                disabled={pushBusy}
+                onClick={handleTogglePush}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-medium transition ${
+                  pushSubscribed
+                    ? "border-[#7fb5a4]/45 bg-[#7fb5a4]/15 text-[#7fb5a4]"
+                    : "border-[rgba(232,224,210,0.14)] bg-[#0e1315] text-[#f2ede4] hover:border-[#e6b88a]/50"
+                }`}
+              >
+                {pushSubscribed ? (
+                  <Bell className="h-3.5 w-3.5" />
+                ) : (
+                  <BellOff className="h-3.5 w-3.5" />
+                )}
+                {pushBusy
+                  ? "Updating…"
+                  : pushSubscribed
+                  ? "Push alerts on"
+                  : "Enable push"}
+              </button>
+            )}
             <button
               type="button"
               onClick={handleLogout}
@@ -226,6 +320,34 @@ export default function EmoMateDashboard() {
             </button>
           </div>
         </header>
+
+        {pushNotice && (
+          <p
+            role="status"
+            className="rounded-2xl border border-[#7fb5a4]/35 bg-[#7fb5a4]/10 px-4 py-2.5 text-xs text-[#7fb5a4]"
+          >
+            {pushNotice}
+          </p>
+        )}
+
+        {/* Real Listener KPI Strip */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {[
+            { label: "Completed Sessions", value: stats.totalCompleted, tone: "text-[#f2ede4]" },
+            { label: "Avg Time to Join", value: formatDuration(stats.avgTimeToJoinSec), tone: "text-[#7fb5a4]" },
+            { label: "Avg Duration", value: formatDuration(stats.avgDurationSec), tone: "text-[#e6b88a]" },
+            { label: "Avg Rating", value: stats.avgRating > 0 ? `${stats.avgRating}/5` : "—", tone: "text-[#6ee7b7]" },
+          ].map((kpi) => (
+            <div key={kpi.label} className="sanctuary-card p-4">
+              <p className="font-mono-label text-[10px] uppercase text-[#98a3a1]">
+                {kpi.label}
+              </p>
+              <p className={`mt-1 font-display text-2xl ${kpi.tone}`}>
+                {kpi.value}
+              </p>
+            </div>
+          ))}
+        </div>
 
         {error && (
           <p
@@ -289,6 +411,12 @@ export default function EmoMateDashboard() {
                       </div>
 
                       <div className="flex flex-wrap gap-2 text-xs">
+                        {req.preferredListenerId &&
+                          String(req.preferredListenerId) === String(listener.id) && (
+                            <span className="rounded-full border border-[#e6b88a]/60 bg-[#e6b88a]/20 px-2.5 py-0.5 font-medium text-[#e6b88a]">
+                              Requested you
+                            </span>
+                          )}
                         <span className="rounded-full border border-[#e6b88a]/40 bg-[#e6b88a]/12 px-2.5 py-0.5 text-[#e6b88a]">
                           {req.topic || "Just vent"}
                         </span>
@@ -338,6 +466,47 @@ export default function EmoMateDashboard() {
                       >
                         Rejoin room →
                       </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {recentSessions.length > 0 && (
+              <div className="space-y-3 pt-4">
+                <div className="flex items-center gap-2">
+                  <History className="h-4 w-4 text-[#7fb5a4]" />
+                  <h3 className="font-display text-lg text-[#f2ede4]">
+                    Recent sessions (metadata only)
+                  </h3>
+                </div>
+                <div className="space-y-2.5">
+                  {recentSessions.slice(0, 6).map((s) => (
+                    <div
+                      key={s.roomId}
+                      className="sanctuary-card px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="space-y-1">
+                        <p className="font-mono-label text-[#f2ede4]">
+                          {s.callerName} · {s.topic || "Just vent"} ({s.language || "English"})
+                        </p>
+                        <p className="text-[#98a3a1]">
+                          {new Date(s.createdAt).toLocaleDateString()} · Duration{" "}
+                          {formatDuration(s.durationSec)} · Join{" "}
+                          {formatDuration(s.timeToListenerJoinSec)}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {typeof s.rating === "number" && (
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-[#e6b88a]/15 px-2.5 py-0.5 text-[#e6b88a]">
+                            <Star className="h-3 w-3 fill-[#e6b88a]" />
+                            {s.rating}/5
+                          </span>
+                        )}
+                        <span className="rounded-full border border-[rgba(232,224,210,0.14)] px-2.5 py-0.5 font-mono-label text-[10px] uppercase text-[#98a3a1]">
+                          {s.status}
+                        </span>
+                      </div>
                     </div>
                   ))}
                 </div>

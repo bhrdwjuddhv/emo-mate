@@ -31,6 +31,7 @@ import {
 import ChatHeader from "../components/chat/ChatHeader";
 import MessageBubble from "../components/chat/MessageBubble";
 import ChatInput from "../components/chat/ChatInput";
+import WaitRoomSanctuary from "../components/chat/WaitRoomSanctuary";
 import ReportModal from "../components/ReportModal";
 
 const WAIT_FALLBACK_SECONDS = 60;
@@ -266,6 +267,15 @@ export default function ChatRoomPage() {
       if (notifyPeer && socket.connected) {
         socket.emit("end-call", { roomId });
       }
+      if (getStoredToken() || inviteToken) {
+        const headers = {
+          ...getAuthHeaders(),
+          ...(inviteToken ? { "x-invite-token": inviteToken } : {}),
+        };
+        api
+          .post(buildApiUrl(`/rooms/${encodeURIComponent(roomId)}/end`), {}, { headers })
+          .catch(() => {});
+      }
       if (socket.connected) {
         socket.emit("leave-room", { roomId });
       }
@@ -274,7 +284,7 @@ export default function ChatRoomPage() {
         replace: true,
       });
     },
-    [cleanupPeer, navigate, roomId]
+    [cleanupPeer, inviteToken, navigate, roomId]
   );
 
   // Load room metadata (topic, language, claimed state) on mount
@@ -1178,6 +1188,14 @@ export default function ChatRoomPage() {
                     listener right away.
                   </p>
                 </>
+              )}
+
+              {!peerName && (
+                <WaitRoomSanctuary
+                  topic={topic || "Just vent"}
+                  onUseDraft={(draft) => setMessage(draft)}
+                  onCrisisDetected={() => setShowCrisisCard(true)}
+                />
               )}
             </div>
           ) : (

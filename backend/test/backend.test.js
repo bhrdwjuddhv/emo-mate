@@ -1,6 +1,7 @@
 import test, { describe, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import crypto from "node:crypto";
 import bcrypt from "bcrypt";
 
 import User from "../schema/User.schema.js";
@@ -8,8 +9,15 @@ import Listener from "../schema/Listener.schema.js";
 import Feedback from "../schema/Feedback.schema.js";
 import Report from "../schema/Report.schema.js";
 import RoomRequest from "../schema/RoomRequest.schema.js";
+import PushSubscription from "../schema/PushSubscription.schema.js";
 import { createApp } from "../config/app.js";
 import initSocket from "../socket/socket.js";
+import {
+  buildVapidAuthHeader,
+  encryptWebPushPayload,
+  generateVapidKeys,
+  isSafePushEndpoint,
+} from "../utils/webPush.js";
 import {
   signRoomInviteToken,
   signToken,
@@ -1081,6 +1089,300 @@ describe("HTTP routes", () => {
       else process.env.TURN_CREDENTIAL = savedCred;
     }
   });
+
+  test("retention endpoints: sessions metadata, favorites, push, warmup, room end, admin sessions", async (t) => {
+    const savedVapidPub = process.env.VAPID_PUBLIC_KEY;
+    const savedVapidPriv = process.env.VAPID_PRIVATE_KEY;
+    const savedAdminKey = process.env.ADMIN_KEY;
+    const savedGemini = process.env.GEMINI_API_KEY;
+
+    try {
+      delete process.env.VAPID_PUBLIC_KEY;
+      delete process.env.VAPID_PRIVATE_KEY;
+      delete process.env.GEMINI_API_KEY;
+      process.env.ADMIN_KEY = "retention-admin-key-123456";
+
+      const { server, baseUrl } = await startTestServer();
+      servers.push(server);
+
+      const userToken = signToken({
+        sub: "507f1f77bcf86cd799439011",
+        username: "softwind",
+        role: "user",
+      });
+      const listenerToken = signToken({
+        sub: "507f1f77bcf86cd799439022",
+        fullname: "Ananya",
+        role: "listener",
+      });
+
+      // Push key disabled by default
+      const unconfPush = await jsonFetch(`${baseUrl}/api/push/public-key`);
+      assert.equal(unconfPush.status, 200);
+      assert.deepEqual(unconfPush.body, { configured: false, publicKey: null });
+
+      // Enable VAPID keys and verify subscribe validation
+      const keys = generateVapidKeys();
+      process.env.VAPID_PUBLIC_KEY = keys.publicKey;
+      process.env.VAPID_PRIVATE_KEY = keys.privateKey;
+
+      const confPush = await jsonFetch(`${baseUrl}/api/push/public-key`);
+      assert.equal(confPush.body.configured, true);
+      assert.equal(confPush.body.publicKey, keys.publicKey);
+
+      const badPush = await jsonFetch(`${baseUrl}/listener/push-subscribe`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${listenerToken}` },
+        body: JSON.stringify({
+          endpoint: "http://insecure.example.com/push",
+          keys: { p256dh: "abc", auth: "def" },
+        }),
+      });
+      assert.equal(badPush.status, 400);
+
+      t.mock.method(PushSubscription, "findOneAndUpdate", async () => ({ _id: "p1" }));
+      const goodPush = await jsonFetch(`${baseUrl}/listener/push-subscribe`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${listenerToken}` },
+        body: JSON.stringify({
+          endpoint: "https://fcm.googleapis.com/fcm/send/sample",
+          keys: { p256dh: "BKey", auth: "AuthKey" },
+        }),
+      });
+      assert.equal(goodPush.status, 201);
+      assert.equal(goodPush.body.subscribed, true);
+
+      // Warm-up companion requires auth & falls back honestly to guided mode
+      const warmupUnauth = await jsonFetch(`${baseUrl}/api/warmup-companion`, {
+        method: "POST",
+        body: JSON.stringify({ topic: "Anxiety", message: "feeling overwhelmed" }),
+      });
+      assert.equal(warmupUnauth.status, 401);
+
+      const warmupOk = await jsonFetch(`${baseUrl}/api/warmup-companion`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${userToken}` },
+        body: JSON.stringify({ topic: "Anxiety", message: "feeling overwhelmed", step: 1 }),
+      });
+      assert.equal(warmupOk.status, 200);
+      assert.equal(warmupOk.body.mode, "guided");
+      assert.ok(warmupOk.body.disclaimer.toLowerCase().includes("not a human"));
+
+      // User sessions metadata + favorites
+      t.mock.method(RoomRequest, "find", () => ({
+        select: () => ({
+          sort: () => ({
+            limit: async () => [
+              {
+                roomId: "room-hist-1",
+                topic: "Breakup",
+                language: "Hindi",
+                status: "completed",
+                claimedBy: "507f1f77bcf86cd799439022",
+                claimedByName: "Ananya",
+                durationSec: 420,
+                timeToListenerJoinSec: 18,
+                rating: 5,
+                createdAt: new Date("2026-12-01T10:00:00Z"),
+              },
+            ],
+          }),
+        }),
+      }));
+      t.mock.method(User, "findById", () => ({
+        select: () => ({
+          populate: async () => ({
+            favoriteListeners: [
+              {
+                _id: "507f1f77bcf86cd799439022",
+                fullname: "Ananya",
+                availability: "online",
+                languages: ["Hindi"],
+                comfortAreas: ["Breakup"],
+              },
+            ],
+          }),
+        }),
+      }));
+
+      const userSessions = await jsonFetch(`${baseUrl}/user/sessions`, {
+        headers: { Authorization: `Bearer ${userToken}` },
+      });
+      assert.equal(userSessions.status, 200);
+      assert.equal(userSessions.body.sessions.length, 1);
+      assert.equal(userSessions.body.sessions[0].timeToListenerJoinSec, 18);
+      assert.equal(userSessions.body.favoriteListeners[0].fullname, "Ananya");
+
+      // Favorite listener add/remove
+      t.mock.method(Listener, "findOne", () => ({
+        select: async () => ({
+          _id: "507f1f77bcf86cd799439022",
+          fullname: "Ananya",
+          availability: "online",
+          languages: ["Hindi"],
+          comfortAreas: ["Breakup"],
+        }),
+      }));
+      t.mock.method(User, "findByIdAndUpdate", async () => ({}));
+      const addFav = await jsonFetch(`${baseUrl}/user/favorites`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${userToken}` },
+        body: JSON.stringify({ listenerId: "507f1f77bcf86cd799439022" }),
+      });
+      assert.equal(addFav.status, 200);
+      assert.equal(addFav.body.favorited, true);
+
+      const remFav = await jsonFetch(
+        `${baseUrl}/user/favorites/507f1f77bcf86cd799439022`,
+        { method: "DELETE", headers: { Authorization: `Bearer ${userToken}` } }
+      );
+      assert.equal(remFav.status, 200);
+      assert.equal(remFav.body.favorited, false);
+
+      // Listener session stats compute real KPIs
+      const listenerSessions = await jsonFetch(`${baseUrl}/listener/sessions`, {
+        headers: { Authorization: `Bearer ${listenerToken}` },
+      });
+      assert.equal(listenerSessions.status, 200);
+      assert.equal(listenerSessions.body.stats.totalCompleted, 1);
+      assert.equal(listenerSessions.body.stats.avgTimeToJoinSec, 18);
+      assert.equal(listenerSessions.body.stats.avgDurationSec, 420);
+      assert.equal(listenerSessions.body.stats.avgRating, 5);
+
+      // Room end enforces invite room scope and computes duration
+      const wrongInvite = signRoomInviteToken({ roomId: "other-room" });
+      const forbiddenEnd = await jsonFetch(`${baseUrl}/rooms/room-end-1/end`, {
+        method: "POST",
+        headers: { "x-invite-token": wrongInvite },
+      });
+      assert.equal(forbiddenEnd.status, 403);
+
+      t.mock.method(RoomRequest, "findOne", async () => ({
+        roomId: "room-end-1",
+        status: "claimed",
+        createdAt: new Date(Date.now() - 120_000),
+        listenerJoinedAt: new Date(Date.now() - 90_000),
+      }));
+      t.mock.method(RoomRequest, "findOneAndUpdate", async (_filter, update) => ({
+        roomId: "room-end-1",
+        ...update,
+      }));
+      const rightInvite = signRoomInviteToken({ roomId: "room-end-1" });
+      const okEnd = await jsonFetch(`${baseUrl}/rooms/room-end-1/end`, {
+        method: "POST",
+        headers: { "x-invite-token": rightInvite },
+      });
+      assert.equal(okEnd.status, 200);
+      assert.equal(okEnd.body.ended, true);
+      assert.ok(okEnd.body.durationSec >= 85 && okEnd.body.durationSec <= 100);
+
+      // Admin sessions requires key
+      const adminUnauth = await jsonFetch(`${baseUrl}/admin/sessions`);
+      assert.equal(adminUnauth.status, 401);
+      const adminSessions = await jsonFetch(`${baseUrl}/admin/sessions`, {
+        headers: { "x-admin-key": "retention-admin-key-123456" },
+      });
+      assert.equal(adminSessions.status, 200);
+      assert.equal(adminSessions.body.sessions.length, 1);
+    } finally {
+      if (savedVapidPub === undefined) delete process.env.VAPID_PUBLIC_KEY;
+      else process.env.VAPID_PUBLIC_KEY = savedVapidPub;
+      if (savedVapidPriv === undefined) delete process.env.VAPID_PRIVATE_KEY;
+      else process.env.VAPID_PRIVATE_KEY = savedVapidPriv;
+      if (savedAdminKey === undefined) delete process.env.ADMIN_KEY;
+      else process.env.ADMIN_KEY = savedAdminKey;
+      if (savedGemini === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = savedGemini;
+    }
+  });
+});
+
+describe("Web Push utility (RFC 8291 / VAPID)", () => {
+  test("validates endpoints, signs verifiable ES256 VAPID JWT, and encrypts decryptable aes128gcm payload", () => {
+    assert.equal(isSafePushEndpoint("https://fcm.googleapis.com/fcm/send/abc"), true);
+    assert.equal(isSafePushEndpoint("http://fcm.googleapis.com/fcm/send/abc"), false);
+    assert.equal(isSafePushEndpoint("https://localhost/push"), false);
+
+    const vapid = generateVapidKeys();
+    const header = buildVapidAuthHeader("https://fcm.googleapis.com/fcm/send/abc", {
+      ...vapid,
+      subject: "mailto:test@emomate.app",
+    });
+    assert.match(header, /^vapid t=[^.]+\.[^.]+\.[^,]+, k=.+$/);
+
+    // Verify JWT signature against the public key
+    const jwt = header.split("t=")[1].split(",")[0];
+    const [h, p, s] = jwt.split(".");
+    const rawPub = Buffer.from(vapid.publicKey, "base64url");
+    const pubKeyObj = crypto.createPublicKey({
+      key: {
+        kty: "EC",
+        crv: "P-256",
+        x: rawPub.subarray(1, 33).toString("base64url"),
+        y: rawPub.subarray(33, 65).toString("base64url"),
+      },
+      format: "jwk",
+    });
+    assert.equal(
+      crypto.verify(
+        "sha256",
+        Buffer.from(`${h}.${p}`, "utf8"),
+        { key: pubKeyObj, dsaEncoding: "ieee-p1363" },
+        Buffer.from(s, "base64url")
+      ),
+      true
+    );
+
+    // Full RFC 8291 round-trip decryption check
+    const ua = crypto.createECDH("prime256v1");
+    ua.generateKeys();
+    const uaPub = ua.getPublicKey(null, "uncompressed");
+    const authSecret = crypto.randomBytes(16);
+    const plaintext = JSON.stringify({ title: "New Request", roomId: "r-1" });
+
+    const encrypted = encryptWebPushPayload(Buffer.from(plaintext, "utf8"), {
+      p256dh: uaPub.toString("base64url"),
+      auth: authSecret.toString("base64url"),
+    });
+
+    const salt = encrypted.subarray(0, 16);
+    const rs = encrypted.readUInt32BE(16);
+    const idLen = encrypted.readUInt8(20);
+    const asPub = encrypted.subarray(21, 21 + idLen);
+    const bodyWithTag = encrypted.subarray(21 + idLen);
+    const authTag = bodyWithTag.subarray(bodyWithTag.length - 16);
+    const ciphertext = bodyWithTag.subarray(0, bodyWithTag.length - 16);
+
+    assert.equal(rs, 4096);
+    assert.equal(idLen, 65);
+
+    const sharedSecret = ua.computeSecret(asPub);
+    const prkKey = crypto
+      .createHmac("sha256", authSecret)
+      .update(sharedSecret)
+      .digest();
+    const ikm = crypto
+      .createHmac("sha256", prkKey)
+      .update(Buffer.concat([Buffer.from("WebPush: info\0"), uaPub, asPub, Buffer.from([1])]))
+      .digest();
+    const prk = crypto.createHmac("sha256", salt).update(ikm).digest();
+    const cek = crypto
+      .createHmac("sha256", prk)
+      .update(Buffer.concat([Buffer.from("Content-Encoding: aes128gcm\0"), Buffer.from([1])]))
+      .digest()
+      .subarray(0, 16);
+    const nonce = crypto
+      .createHmac("sha256", prk)
+      .update(Buffer.concat([Buffer.from("Content-Encoding: nonce\0"), Buffer.from([1])]))
+      .digest()
+      .subarray(0, 12);
+
+    const decipher = crypto.createDecipheriv("aes-128-gcm", cek, nonce);
+    decipher.setAuthTag(authTag);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    assert.equal(decrypted[decrypted.length - 1], 0x02);
+    assert.equal(decrypted.subarray(0, decrypted.length - 1).toString("utf8"), plaintext);
+  });
 });
 
 describe("Telegram utility", () => {
@@ -1360,5 +1662,74 @@ describe("Socket.IO handlers", () => {
       event: "call-mode-change",
       args: [{ name: "Bob", mode: "video", reason: "user", socketId: "s2" }],
     });
+  });
+
+  test("invokes optional onListenerJoined and onSessionEnded lifecycle hooks", async () => {
+    const joinedEvents = [];
+    const endedEvents = [];
+    const rooms = new Map();
+    const socketMap = new Map();
+    let connHandler = null;
+    const io = {
+      sockets: { adapter: { rooms }, sockets: socketMap },
+      use() {},
+      on(ev, fn) {
+        if (ev === "connection") connHandler = fn;
+      },
+    };
+    initSocket(io, {
+      onListenerJoined: (info) => joinedEvents.push(info),
+      onSessionEnded: (info) => endedEvents.push(info),
+    });
+
+    const makeSocket = (id, data) => {
+      const handlers = new Map();
+      const s = {
+        id,
+        data,
+        rooms: new Set([id]),
+        on(ev, fn) {
+          handlers.set(ev, fn);
+        },
+        emit() {},
+        join(roomId) {
+          s.rooms.add(roomId);
+          if (!rooms.has(roomId)) rooms.set(roomId, new Set());
+          rooms.get(roomId).add(id);
+        },
+        leave(roomId) {
+          s.rooms.delete(roomId);
+          rooms.get(roomId)?.delete(id);
+        },
+        to() {
+          return { emit() {} };
+        },
+        trigger(ev, ...args) {
+          handlers.get(ev)?.(...args);
+        },
+      };
+      socketMap.set(id, s);
+      connHandler(s);
+      return s;
+    };
+
+    const userSocket = makeSocket("u-1", {
+      user: { sub: "u1", username: "moon", role: "user" },
+    });
+    const listenerSocket = makeSocket("l-1", {
+      user: { sub: "l1", fullname: "Ananya", role: "listener" },
+    });
+
+    userSocket.trigger("join-room", { roomId: "room-kpi-1" });
+    assert.equal(joinedEvents.length, 0);
+
+    listenerSocket.trigger("join-room", { roomId: "room-kpi-1" });
+    assert.equal(joinedEvents.length, 1);
+    assert.equal(joinedEvents[0].roomId, "room-kpi-1");
+    assert.equal(joinedEvents[0].listenerName, "Ananya");
+
+    listenerSocket.trigger("end-call", { roomId: "room-kpi-1" });
+    assert.equal(endedEvents.length, 1);
+    assert.deepEqual(endedEvents[0], { roomId: "room-kpi-1", endedBy: "listener" });
   });
 });

@@ -19,6 +19,14 @@ import {
   setAdminKey,
 } from "../lib/api";
 
+const formatDuration = (seconds) => {
+  if (typeof seconds !== "number" || seconds <= 0) return "—";
+  if (seconds < 60) return `${seconds}s`;
+  const mins = Math.floor(seconds / 60);
+  const rem = seconds % 60;
+  return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+};
+
 export default function AdminPanel() {
   const [authorized, setAuthorized] = useState(() => Boolean(getAdminKey()));
   const [keyInput, setKeyInput] = useState("");
@@ -28,6 +36,7 @@ export default function AdminPanel() {
 
   const [overview, setOverview] = useState(null);
   const [listeners, setListeners] = useState([]);
+  const [sessions, setSessions] = useState([]);
   const [reports, setReports] = useState([]);
   const [feedbacks, setFeedbacks] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -39,7 +48,7 @@ export default function AdminPanel() {
     const headers = getAdminHeaders();
 
     try {
-      const [ovRes, lRes, rRes, fRes] = await Promise.all([
+      const [ovRes, lRes, rRes, fRes, sRes] = await Promise.all([
         api.get(buildApiUrl("/admin/overview"), { headers }),
         api.get(
           buildApiUrl(
@@ -51,12 +60,14 @@ export default function AdminPanel() {
         ),
         api.get(buildApiUrl("/admin/reports"), { headers }),
         api.get(buildApiUrl("/admin/feedbacks"), { headers }),
+        api.get(buildApiUrl("/admin/sessions"), { headers }),
       ]);
 
       setOverview(ovRes?.data || null);
       setListeners(lRes?.data?.listeners || []);
       setReports(rRes?.data?.reports || []);
       setFeedbacks(fRes?.data?.feedbacks || []);
+      setSessions(sRes?.data?.sessions || []);
     } catch (err) {
       if (err?.response?.status === 401) {
         clearAdminKey();
@@ -213,14 +224,16 @@ export default function AdminPanel() {
 
         {/* Overview KPIs */}
         {overview && (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-4 gap-3">
             {[
-              { label: "Pending", value: overview.pendingListeners, tone: "text-[#e6b88a]" },
-              { label: "Approved", value: overview.approvedListeners, tone: "text-[#7fb5a4]" },
+              { label: "Avg Time to Join (KPI)", value: formatDuration(overview.avgTimeToJoinSec), tone: "text-[#6ee7b7]" },
+              { label: "Completed Sessions", value: overview.totalCompletedSessions ?? 0, tone: "text-[#f2ede4]" },
+              { label: "Avg Duration", value: formatDuration(overview.avgDurationSec), tone: "text-[#7fb5a4]" },
+              { label: "Avg Rating", value: overview.avgRating ? `${overview.avgRating}/5` : "—", tone: "text-[#e6b88a]" },
+              { label: "Pending Listeners", value: overview.pendingListeners, tone: "text-[#e6b88a]" },
               { label: "Online Now", value: overview.onlineListeners, tone: "text-[#6ee7b7]" },
               { label: "Waiting Rooms", value: overview.waitingRooms, tone: "text-[#e6b88a]" },
               { label: "Open Reports", value: overview.openReports, tone: "text-[#f28482]" },
-              { label: "Avg Rating", value: overview.avgRating ? `${overview.avgRating}/5` : "—", tone: "text-[#f2ede4]" },
             ].map((kpi) => (
               <div key={kpi.label} className="sanctuary-card p-4">
                 <p className="font-mono-label text-[10px] uppercase text-[#98a3a1]">
@@ -245,6 +258,7 @@ export default function AdminPanel() {
           <div className="flex gap-2">
             {[
               { key: "listeners", label: `Listeners (${listeners.length})` },
+              { key: "sessions", label: `Sessions (${sessions.length})` },
               { key: "reports", label: `Reports (${reports.length})` },
               { key: "feedbacks", label: `Feedback (${feedbacks.length})` },
             ].map((item) => (
@@ -395,6 +409,64 @@ export default function AdminPanel() {
                       )}
                     </div>
                   )}
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {/* Sessions Tab (Metadata Only) */}
+        {tab === "sessions" && (
+          <div className="space-y-3">
+            <p className="text-xs text-[#98a3a1]">
+              Metadata only — tracks time-to-listener-join, duration, topic,
+              language, and rating. No private messages are ever stored.
+            </p>
+            {sessions.length === 0 ? (
+              <p className="sanctuary-card p-8 text-center text-sm text-[#98a3a1]">
+                No sessions recorded yet.
+              </p>
+            ) : (
+              sessions.map((s) => (
+                <div
+                  key={s.roomId}
+                  className="sanctuary-card p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono-label text-[#f2ede4]">
+                        {s.callerName}
+                      </span>
+                      <span className="rounded-full bg-[#e6b88a]/12 px-2 py-0.5 text-[#e6b88a]">
+                        {s.topic || "Just vent"}
+                      </span>
+                      <span className="rounded-full bg-[#7fb5a4]/12 px-2 py-0.5 text-[#7fb5a4]">
+                        {s.language || "English"}
+                      </span>
+                      <span className="rounded-full border border-[rgba(232,224,210,0.14)] px-2 py-0.5 font-mono-label text-[10px] uppercase text-[#98a3a1]">
+                        {s.status}
+                      </span>
+                    </div>
+                    <p className="text-[#98a3a1]">
+                      Listener: {s.claimedByName || "Unclaimed"}
+                      {s.preferredListenerName
+                        ? ` (requested ${s.preferredListenerName})`
+                        : ""}{" "}
+                      · Join: {formatDuration(s.timeToListenerJoinSec)} · Duration:{" "}
+                      {formatDuration(s.durationSec)}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-3 shrink-0">
+                    {typeof s.rating === "number" && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[#e6b88a]/15 px-2.5 py-0.5 text-[#e6b88a]">
+                        <Star className="h-3 w-3 fill-[#e6b88a]" />
+                        {s.rating}/5
+                      </span>
+                    )}
+                    <span className="font-mono-label text-[10px] text-[#98a3a1]">
+                      {new Date(s.createdAt).toLocaleString()}
+                    </span>
+                  </div>
                 </div>
               ))
             )}

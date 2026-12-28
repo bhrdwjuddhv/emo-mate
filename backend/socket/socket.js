@@ -32,7 +32,7 @@ const getActiveRoomCount = (socket) => {
   return count;
 };
 
-const initSocket = (io) => {
+const initSocket = (io, { onListenerJoined, onSessionEnded } = {}) => {
   io.use((socket, next) => {
     const authToken = socket.handshake.auth?.token;
     const inviteToken = socket.handshake.auth?.inviteToken;
@@ -146,6 +146,18 @@ const initSocket = (io) => {
       socket.data.name = displayName;
       socket.join(roomId);
 
+      const isListenerJoin =
+        authenticatedUser?.role === "listener" || Boolean(invite);
+      if (isListenerJoin && typeof onListenerJoined === "function") {
+        Promise.resolve(
+          onListenerJoined({
+            roomId,
+            listenerId: authenticatedUser?.sub,
+            listenerName: displayName,
+          })
+        ).catch(() => {});
+      }
+
       if (existingPeers.length > 0) {
         socket.emit("room-peers", { roomId, peers: existingPeers });
       }
@@ -161,6 +173,14 @@ const initSocket = (io) => {
       if (!isPlainObject(payload)) return;
       const roomId = getJoinedRoomId(socket, payload.roomId);
       if (!roomId) return;
+
+      if (typeof onSessionEnded === "function") {
+        const endedBy =
+          socket.data.user?.role === "listener" || socket.data.invite
+            ? "listener"
+            : "user";
+        Promise.resolve(onSessionEnded({ roomId, endedBy })).catch(() => {});
+      }
 
       socket.to(roomId).emit("call-ended", {
         name: socket.data.name || "Anonymous",
@@ -251,6 +271,12 @@ const initSocket = (io) => {
     socket.on("disconnecting", () => {
       for (const roomId of socket.rooms) {
         if (roomId === socket.id) continue;
+        const room = io.sockets.adapter.rooms.get(roomId);
+        if (room && room.size >= 2 && typeof onSessionEnded === "function") {
+          Promise.resolve(onSessionEnded({ roomId, endedBy: "system" })).catch(
+            () => {}
+          );
+        }
         socket.to(roomId).emit("user-left", {
           name: socket.data.name || "Anonymous",
           socketId: socket.id,

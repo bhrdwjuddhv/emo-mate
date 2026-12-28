@@ -19,6 +19,12 @@ const userSchema = new mongoose.Schema({
     enum: ["user"],
     default: "user"
   },
+  favoriteListeners: [
+    {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Listener",
+    },
+  ],
   createdAt: { 
     type: Date, 
     default: Date.now 

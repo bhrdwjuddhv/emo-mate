@@ -1,12 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { Star } from "lucide-react";
+import { Heart, Star } from "lucide-react";
 import {
   api,
   buildApiUrl,
   getApiErrorMessage,
   getAuthenticatedUser,
   getAuthHeaders,
+  getStoredRole,
 } from "../lib/api";
 
 export default function FeedbackPage() {
@@ -15,8 +16,12 @@ export default function FeedbackPage() {
   const roomId = params.get("room")?.trim() || "";
   const sessionEnded = params.get("ended") === "1";
   const isSignedIn = Boolean(getAuthenticatedUser());
+  const isRegularUser = isSignedIn && getStoredRole() === "user";
 
   const [rating, setRating] = useState(0);
+  const [roomListener, setRoomListener] = useState(null);
+  const [favorited, setFavorited] = useState(false);
+  const [favBusy, setFavBusy] = useState(false);
   const [experience, setExperience] = useState("");
   const [feeling, setFeeling] = useState("");
   const [likedMost, setLikedMost] = useState([]);
@@ -24,6 +29,41 @@ export default function FeedbackPage() {
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!roomId) return;
+    let active = true;
+    api
+      .get(buildApiUrl(`/rooms/${encodeURIComponent(roomId)}/status`))
+      .then((res) => {
+        if (!active || !res?.data?.listenerId) return;
+        setRoomListener({
+          id: res.data.listenerId,
+          name: res.data.claimedByName || "your listener",
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [roomId]);
+
+  const handleSaveFavorite = async () => {
+    if (!roomListener?.id || favBusy || favorited) return;
+    setFavBusy(true);
+    try {
+      await api.post(
+        buildApiUrl("/user/favorites"),
+        { listenerId: roomListener.id },
+        { headers: getAuthHeaders() }
+      );
+      setFavorited(true);
+    } catch {
+      // Non-blocking
+    } finally {
+      setFavBusy(false);
+    }
+  };
 
   const handleLikedMostToggle = (option) => {
     setLikedMost((prev) =>
@@ -52,6 +92,7 @@ export default function FeedbackPage() {
       likedMost,
       thoughts: thoughts.trim(),
       ...(roomId ? { roomId } : {}),
+      ...(roomListener?.id ? { listenerId: roomListener.id } : {}),
     };
 
     try {
@@ -92,6 +133,27 @@ export default function FeedbackPage() {
                 Take good care of yourself today. Whenever you need to talk, a
                 quiet room is here.
               </p>
+              {isRegularUser && roomListener?.id && (
+                <div>
+                  <button
+                    type="button"
+                    disabled={favBusy || favorited}
+                    onClick={handleSaveFavorite}
+                    className="sanctuary-ghost-btn inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-xs text-[#f2ede4] hover:border-[#e6b88a]/60"
+                  >
+                    <Heart
+                      className={`h-3.5 w-3.5 ${
+                        favorited
+                          ? "fill-[#e6b88a] text-[#e6b88a]"
+                          : "text-[#e6b88a]"
+                      }`}
+                    />
+                    {favorited
+                      ? `Saved ${roomListener.name} as a favorite`
+                      : `Reconnect later: favorite ${roomListener.name}`}
+                  </button>
+                </div>
+              )}
               <Link
                 to={isSignedIn ? "/user-home" : "/"}
                 className="emomate-primary-btn inline-block px-7 py-2.5 rounded-full text-sm"
