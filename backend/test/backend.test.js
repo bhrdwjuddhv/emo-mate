@@ -1017,6 +1017,70 @@ describe("HTTP routes", () => {
       else process.env.TELEGRAM_ADMIN_CHAT_IDS = savedAdminChats;
     }
   });
+
+  test("GET /api/ice-servers requires auth or invite token and parses TURN config", async () => {
+    const savedUrl = process.env.TURN_URL;
+    const savedUser = process.env.TURN_USERNAME;
+    const savedCred = process.env.TURN_CREDENTIAL;
+
+    try {
+      delete process.env.TURN_URL;
+      delete process.env.TURN_USERNAME;
+      delete process.env.TURN_CREDENTIAL;
+
+      const { server, baseUrl } = await startTestServer();
+      servers.push(server);
+
+      const unauth = await jsonFetch(`${baseUrl}/api/ice-servers`);
+      assert.equal(unauth.status, 401);
+
+      const badInvite = await jsonFetch(`${baseUrl}/api/ice-servers`, {
+        headers: { "x-invite-token": "not-a-valid-invite" },
+      });
+      assert.equal(badInvite.status, 401);
+
+      const userToken = signToken({
+        sub: "507f1f77bcf86cd799439011",
+        username: "quietriver",
+        role: "user",
+      });
+      const stunOnly = await jsonFetch(`${baseUrl}/api/ice-servers`, {
+        headers: { Authorization: `Bearer ${userToken}` },
+      });
+      assert.equal(stunOnly.status, 200);
+      assert.equal(stunOnly.body.turnConfigured, false);
+      assert.equal(stunOnly.body.iceServers.length, 2);
+
+      // Invite token also grants access and picks up comma-separated TURN env vars
+      process.env.TURN_URL =
+        "turn:relay1.example.com:3478, http://ignored.example.com, turns:relay2.example.com:5349";
+      process.env.TURN_USERNAME = "turn-user";
+      process.env.TURN_CREDENTIAL = "turn-secret";
+
+      const inviteToken = signRoomInviteToken({ roomId: "room-turn-1" });
+      const withTurn = await jsonFetch(`${baseUrl}/api/ice-servers`, {
+        headers: { "x-invite-token": inviteToken },
+      });
+      assert.equal(withTurn.status, 200);
+      assert.equal(withTurn.body.turnConfigured, true);
+      assert.equal(withTurn.body.iceServers.length, 3);
+      assert.deepEqual(withTurn.body.iceServers[2], {
+        urls: [
+          "turn:relay1.example.com:3478",
+          "turns:relay2.example.com:5349",
+        ],
+        username: "turn-user",
+        credential: "turn-secret",
+      });
+    } finally {
+      if (savedUrl === undefined) delete process.env.TURN_URL;
+      else process.env.TURN_URL = savedUrl;
+      if (savedUser === undefined) delete process.env.TURN_USERNAME;
+      else process.env.TURN_USERNAME = savedUser;
+      if (savedCred === undefined) delete process.env.TURN_CREDENTIAL;
+      else process.env.TURN_CREDENTIAL = savedCred;
+    }
+  });
 });
 
 describe("Telegram utility", () => {
@@ -1068,9 +1132,23 @@ describe("Telegram utility", () => {
 });
 
 describe("Socket.IO handlers", () => {
+  const savedRequireSocketAuth = process.env.REQUIRE_SOCKET_AUTH;
+
+  test.beforeEach(() => {
+    delete process.env.REQUIRE_SOCKET_AUTH;
+  });
+
   afterEach((t) => {
     delete process.env.REQUIRE_SOCKET_AUTH;
     t.mock.restoreAll();
+  });
+
+  test.after(() => {
+    if (savedRequireSocketAuth === undefined) {
+      delete process.env.REQUIRE_SOCKET_AUTH;
+    } else {
+      process.env.REQUIRE_SOCKET_AUTH = savedRequireSocketAuth;
+    }
   });
 
   test("handles malformed payloads, prevents echo/logging, enforces room cap & membership", async (t) => {
@@ -1221,5 +1299,66 @@ describe("Socket.IO handlers", () => {
     });
     listenerLobbySocket.trigger("join-listeners-lobby");
     assert.equal(listenerLobbySocket.rooms.has("listeners-lobby"), true);
+  });
+
+  test("relays typing and call-mode-change only for room members with valid payloads", async () => {
+    const { connectSocket } = createFakeSocketHarness();
+    const s1 = await connectSocket("s1");
+    const s2 = await connectSocket("s2");
+    const outsider = await connectSocket("s3");
+
+    s1.trigger("join-room", { roomId: "room-rtc", name: "Alice" });
+    s2.trigger("join-room", { roomId: "room-rtc", name: "Bob" });
+
+    // Non-member events ignored
+    outsider.trigger("typing", { roomId: "room-rtc", isTyping: true });
+    outsider.trigger("call-mode-change", {
+      roomId: "room-rtc",
+      mode: "audio",
+      reason: "weak-network",
+    });
+    assert.equal(outsider.roomEmits.length, 0);
+
+    // Invalid call mode ignored
+    s1.trigger("call-mode-change", { roomId: "room-rtc", mode: "screen" });
+    assert.equal(s1.roomEmits.length, 1); // only user-joined
+
+    // Typing relayed with stored name
+    s1.trigger("typing", { roomId: "room-rtc", isTyping: true });
+    assert.deepEqual(s1.roomEmits[1], {
+      roomId: "room-rtc",
+      event: "peer-typing",
+      args: [{ name: "Alice", isTyping: true, socketId: "s1" }],
+    });
+
+    // Weak-network downgrade relayed and unknown reason normalized to "user"
+    s1.trigger("call-mode-change", {
+      roomId: "room-rtc",
+      mode: "audio",
+      reason: "weak-network",
+    });
+    assert.deepEqual(s1.roomEmits[2], {
+      roomId: "room-rtc",
+      event: "call-mode-change",
+      args: [
+        {
+          name: "Alice",
+          mode: "audio",
+          reason: "weak-network",
+          socketId: "s1",
+        },
+      ],
+    });
+
+    s2.trigger("call-mode-change", {
+      roomId: "room-rtc",
+      mode: "video",
+      reason: "arbitrary-value",
+    });
+    assert.deepEqual(s2.roomEmits[1], {
+      roomId: "room-rtc",
+      event: "call-mode-change",
+      args: [{ name: "Bob", mode: "video", reason: "user", socketId: "s2" }],
+    });
   });
 });

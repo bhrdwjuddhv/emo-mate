@@ -1,10 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useParams, useLocation, useNavigate } from "react-router-dom";
-import { Bell, LifeBuoy, Mic, Phone, Video, X } from "lucide-react";
+import { useParams, useLocation, useNavigate, Link } from "react-router-dom";
+import {
+  Bell,
+  Copy,
+  ExternalLink,
+  LifeBuoy,
+  Mic,
+  Phone,
+  Smartphone,
+  Video,
+  X,
+} from "lucide-react";
 import socket, { connectSocket } from "../socket/socket.jsx";
-import { createPeerConnection } from "../lib/webrtc";
+import { createPeerConnection, fetchIceServers } from "../lib/webrtc";
+import {
+  getAndroidChromeIntentUrl,
+  isAndroid,
+  isInAppBrowser,
+} from "../lib/browserDetect";
 import { containsCrisisLanguage } from "../lib/crisisDetection";
-import { Link } from "react-router-dom";
 import {
   api,
   buildApiUrl,
@@ -20,6 +34,10 @@ import ChatInput from "../components/chat/ChatInput";
 import ReportModal from "../components/ReportModal";
 
 const WAIT_FALLBACK_SECONDS = 60;
+const STATS_POLL_INTERVAL_MS = 4000;
+const WEAK_PACKET_LOSS_THRESHOLD = 0.15;
+const WEAK_RTT_THRESHOLD_SECONDS = 0.5;
+const WEAK_SAMPLES_BEFORE_FALLBACK = 2;
 
 const formatTime = () =>
   new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -43,6 +61,12 @@ export default function ChatRoomPage() {
   );
   const [noticeTone, setNoticeTone] = useState(autoNotified ? "success" : "info");
   const [showCrisisCard, setShowCrisisCard] = useState(false);
+  const [showWebViewTip, setShowWebViewTip] = useState(() => isInAppBrowser());
+  const [connectionState, setConnectionState] = useState(() =>
+    socket.connected ? "connected" : "reconnecting"
+  );
+  const [peerTypingName, setPeerTypingName] = useState("");
+  const [peerVideoPaused, setPeerVideoPaused] = useState(false);
   const [peerName, setPeerName] = useState("");
   const [claimedByName, setClaimedByName] = useState("");
   const [topic, setTopic] = useState(queryTopic);
@@ -67,6 +91,11 @@ export default function ChatRoomPage() {
   const isEndingRef = useRef(false);
   const hadPeerJoinedRef = useRef(false);
   const disconnectTimerRef = useRef(null);
+  const statsTimerRef = useRef(null);
+  const weakSamplesRef = useRef(0);
+  const prevStatsRef = useRef(null);
+  const callGenerationRef = useRef(0);
+  const peerTypingTimerRef = useRef(null);
 
   const showNotice = useCallback((text, tone = "info") => {
     setStatusNotice(text);
@@ -80,8 +109,134 @@ export default function ChatRoomPage() {
     }
   }, []);
 
+  const stopStatsMonitor = useCallback(() => {
+    if (statsTimerRef.current) {
+      clearInterval(statsTimerRef.current);
+      statsTimerRef.current = null;
+    }
+    weakSamplesRef.current = 0;
+    prevStatsRef.current = null;
+  }, []);
+
+  const clearPeerTyping = useCallback(() => {
+    if (peerTypingTimerRef.current) {
+      clearTimeout(peerTypingTimerRef.current);
+      peerTypingTimerRef.current = null;
+    }
+    setPeerTypingName("");
+  }, []);
+
+  const startStatsMonitor = useCallback(
+    (peer) => {
+      stopStatsMonitor();
+      if (!peer || typeof peer.getStats !== "function") return;
+
+      statsTimerRef.current = setInterval(async () => {
+        if (
+          isEndingRef.current ||
+          peerRef.current !== peer ||
+          !localStreamRef.current
+        ) {
+          stopStatsMonitor();
+          return;
+        }
+
+        const videoTracks = localStreamRef.current.getVideoTracks();
+        const hasEnabledVideo = videoTracks.some((track) => track.enabled);
+        if (!hasEnabledVideo) {
+          stopStatsMonitor();
+          return;
+        }
+
+        try {
+          const stats = await peer.getStats();
+          let packetsSent = null;
+          let packetsLost = null;
+          let fractionLost = null;
+          let rtt = 0;
+
+          stats.forEach((report) => {
+            if (report.type === "outbound-rtp" && report.kind === "video") {
+              if (typeof report.packetsSent === "number") {
+                packetsSent = report.packetsSent;
+              }
+            } else if (
+              report.type === "remote-inbound-rtp" &&
+              report.kind === "video"
+            ) {
+              if (typeof report.packetsLost === "number") {
+                packetsLost = report.packetsLost;
+              }
+              if (typeof report.fractionLost === "number") {
+                fractionLost = report.fractionLost;
+              }
+              if (typeof report.roundTripTime === "number") {
+                rtt = Math.max(rtt, report.roundTripTime);
+              }
+            } else if (
+              report.type === "candidate-pair" &&
+              (report.state === "succeeded" || report.nominated) &&
+              typeof report.currentRoundTripTime === "number"
+            ) {
+              rtt = Math.max(rtt, report.currentRoundTripTime);
+            }
+          });
+
+          let lossRatio = 0;
+          if (typeof fractionLost === "number" && fractionLost >= 0) {
+            lossRatio = fractionLost;
+          } else if (
+            prevStatsRef.current &&
+            packetsSent !== null &&
+            packetsLost !== null &&
+            prevStatsRef.current.packetsSent !== null &&
+            prevStatsRef.current.packetsLost !== null
+          ) {
+            const sentDelta = packetsSent - prevStatsRef.current.packetsSent;
+            const lostDelta = packetsLost - prevStatsRef.current.packetsLost;
+            const totalDelta = sentDelta + lostDelta;
+            if (totalDelta > 0 && lostDelta >= 0) {
+              lossRatio = lostDelta / totalDelta;
+            }
+          }
+
+          prevStatsRef.current = { packetsSent, packetsLost };
+
+          const isWeak =
+            lossRatio > WEAK_PACKET_LOSS_THRESHOLD ||
+            rtt > WEAK_RTT_THRESHOLD_SECONDS;
+          weakSamplesRef.current = isWeak ? weakSamplesRef.current + 1 : 0;
+
+          if (weakSamplesRef.current >= WEAK_SAMPLES_BEFORE_FALLBACK) {
+            videoTracks.forEach((track) => {
+              track.enabled = false;
+            });
+            setIsCameraOff(true);
+            stopStatsMonitor();
+            if (socket.connected) {
+              socket.emit("call-mode-change", {
+                roomId,
+                mode: "audio",
+                reason: "weak-network",
+              });
+            }
+            showNotice(
+              "Weak network detected — paused your video to keep audio clear. You can turn it back on anytime.",
+              "warning"
+            );
+          }
+        } catch {
+          // Ignore transient stats errors on older WebViews
+        }
+      }, STATS_POLL_INTERVAL_MS);
+    },
+    [roomId, showNotice, stopStatsMonitor]
+  );
+
   const cleanupPeer = useCallback(() => {
+    callGenerationRef.current += 1;
     clearDisconnectTimer();
+    stopStatsMonitor();
     if (peerRef.current) {
       peerRef.current.onconnectionstatechange = null;
       peerRef.current.onicecandidate = null;
@@ -99,9 +254,10 @@ export default function ChatRoomPage() {
     setInCall(false);
     setHasVideo(true);
     setHasRemoteStream(false);
+    setPeerVideoPaused(false);
     setIsMuted(false);
     setIsCameraOff(false);
-  }, [clearDisconnectTimer]);
+  }, [clearDisconnectTimer, stopStatsMonitor]);
 
   const endSessionAndRate = useCallback(
     ({ notifyPeer = true } = {}) => {
@@ -157,15 +313,59 @@ export default function ChatRoomPage() {
   const createPeerWithMedia = useCallback(
     async ({ video = true } = {}) => {
       cleanupPeer();
-      const peer = createPeerConnection();
-      peerRef.current = peer;
+      const myGen = callGenerationRef.current;
 
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video,
-        audio: true,
-      });
+      const iceServers = await fetchIceServers({ inviteToken });
+      if (isEndingRef.current || myGen !== callGenerationRef.current) {
+        return null;
+      }
+
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setShowWebViewTip(true);
+        throw new Error("Media devices unavailable in this browser.");
+      }
+
+      let actualVideo = video;
+      let stream = null;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video,
+          audio: true,
+        });
+      } catch (mediaErr) {
+        if (video) {
+          // Automatic fallback to audio-only when camera is unavailable or denied
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: false,
+            audio: true,
+          });
+          actualVideo = false;
+          showNotice(
+            "Camera unavailable — continuing on voice only so you can still connect.",
+            "warning"
+          );
+          if (socket.connected) {
+            socket.emit("call-mode-change", {
+              roomId,
+              mode: "audio",
+              reason: "user",
+            });
+          }
+        } else {
+          setShowWebViewTip(true);
+          throw mediaErr;
+        }
+      }
+
+      if (isEndingRef.current || myGen !== callGenerationRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return null;
+      }
+
+      const peer = createPeerConnection(iceServers);
+      peerRef.current = peer;
       localStreamRef.current = stream;
-      setHasVideo(video);
+      setHasVideo(actualVideo);
       setInCall(true);
 
       if (localVideoRef.current) {
@@ -195,6 +395,9 @@ export default function ChatRoomPage() {
         if (peer.connectionState === "connected") {
           clearDisconnectTimer();
           setStatusNotice("");
+          if (actualVideo && localStreamRef.current?.getVideoTracks().some((t) => t.enabled)) {
+            startStatsMonitor(peer);
+          }
           return;
         }
 
@@ -202,6 +405,7 @@ export default function ChatRoomPage() {
           peer.connectionState === "failed" ||
           peer.connectionState === "disconnected"
         ) {
+          stopStatsMonitor();
           clearDisconnectTimer();
           disconnectTimerRef.current = setTimeout(() => {
             if (isEndingRef.current || !peerRef.current) return;
@@ -217,7 +421,15 @@ export default function ChatRoomPage() {
 
       return peer;
     },
-    [cleanupPeer, clearDisconnectTimer, roomId, showNotice]
+    [
+      cleanupPeer,
+      clearDisconnectTimer,
+      inviteToken,
+      roomId,
+      showNotice,
+      startStatsMonitor,
+      stopStatsMonitor,
+    ]
   );
 
   useEffect(() => {
@@ -272,9 +484,32 @@ export default function ChatRoomPage() {
     };
 
     const handleConnect = () => {
+      setConnectionState("connected");
       joinCurrentRoom();
       setStatusNotice((current) =>
-        current.includes("Reconnecting") ? "" : current
+        current.includes("Reconnecting") || current.includes("Connection lost")
+          ? ""
+          : current
+      );
+    };
+
+    const handleDisconnect = () => {
+      if (isEndingRef.current) return;
+      clearPeerTyping();
+      setConnectionState("reconnecting");
+    };
+
+    const handleReconnectAttempt = () => {
+      if (isEndingRef.current) return;
+      setConnectionState("reconnecting");
+    };
+
+    const handleReconnectFailed = () => {
+      if (isEndingRef.current) return;
+      setConnectionState("disconnected");
+      showNotice(
+        "Connection lost. Tap Reconnect above to rejoin the room.",
+        "warning"
       );
     };
 
@@ -318,6 +553,7 @@ export default function ChatRoomPage() {
     };
 
     const handleReceiveMessage = (data) => {
+      clearPeerTyping();
       const incomingText = data?.message || "";
       if (containsCrisisLanguage(incomingText)) {
         setShowCrisisCard(true);
@@ -335,17 +571,50 @@ export default function ChatRoomPage() {
       ]);
     };
 
+    const handlePeerTyping = (data) => {
+      if (peerTypingTimerRef.current) {
+        clearTimeout(peerTypingTimerRef.current);
+        peerTypingTimerRef.current = null;
+      }
+      if (data?.isTyping) {
+        setPeerTypingName(data?.name || "Listener");
+        peerTypingTimerRef.current = setTimeout(() => {
+          peerTypingTimerRef.current = null;
+          setPeerTypingName("");
+        }, 3500);
+      } else {
+        setPeerTypingName("");
+      }
+    };
+
+    const handleCallModeChange = (data) => {
+      const sender = data?.name || "The other person";
+      if (data?.mode === "audio") {
+        setPeerVideoPaused(true);
+        if (data?.reason === "weak-network") {
+          showNotice(
+            `${sender} switched to audio-only to keep the call clear.`,
+            "warning"
+          );
+        }
+      } else if (data?.mode === "video") {
+        setPeerVideoPaused(false);
+      }
+    };
+
     const handleOffer = async (offer) => {
       try {
         const wantsVideo =
           typeof offer?.sdp === "string" && offer.sdp.includes("m=video");
         const peer = await createPeerWithMedia({ video: wantsVideo });
+        if (!peer) return;
         await peer.setRemoteDescription(offer);
         const answer = await peer.createAnswer();
         await peer.setLocalDescription(answer);
         activeSocket.emit("answer", { roomId, answer });
       } catch {
         cleanupPeer();
+        setShowWebViewTip(true);
         showNotice(
           "Could not answer call. Check camera/microphone permissions.",
           "warning"
@@ -380,12 +649,14 @@ export default function ChatRoomPage() {
     };
 
     const handleCallEnded = () => {
+      clearPeerTyping();
       endSessionAndRate({ notifyPeer: false });
     };
 
     const handleUserLeft = (data) => {
       const wasActiveSession =
         hadPeerJoinedRef.current || Boolean(peerRef.current || localStreamRef.current);
+      clearPeerTyping();
       setPeerName("");
       if (wasActiveSession) {
         endSessionAndRate({ notifyPeer: false });
@@ -401,6 +672,7 @@ export default function ChatRoomPage() {
       if (isEndingRef.current) return;
       const msg = typeof err?.message === "string" ? err.message : "";
       const isAuthError = /auth|token|invite/i.test(msg);
+      setConnectionState(isAuthError ? "disconnected" : "reconnecting");
       showNotice(
         isAuthError ? msg : "Connection interrupted. Reconnecting…",
         "warning"
@@ -408,10 +680,13 @@ export default function ChatRoomPage() {
     };
 
     activeSocket.on("connect", handleConnect);
+    activeSocket.on("disconnect", handleDisconnect);
     activeSocket.on("room-peers", handleRoomPeers);
     activeSocket.on("room-claimed", handleRoomClaimed);
     activeSocket.on("user-joined", handleUserJoined);
     activeSocket.on("receive-message", handleReceiveMessage);
+    activeSocket.on("peer-typing", handlePeerTyping);
+    activeSocket.on("call-mode-change", handleCallModeChange);
     activeSocket.on("offer", handleOffer);
     activeSocket.on("answer", handleAnswer);
     activeSocket.on("ice-candidate", handleIceCandidate);
@@ -420,16 +695,21 @@ export default function ChatRoomPage() {
     activeSocket.on("call-ended", handleCallEnded);
     activeSocket.on("user-left", handleUserLeft);
     activeSocket.on("connect_error", handleConnectError);
+    activeSocket.io?.on("reconnect_attempt", handleReconnectAttempt);
+    activeSocket.io?.on("reconnect_failed", handleReconnectFailed);
 
     return () => {
       if (!isEndingRef.current && activeSocket.connected) {
         activeSocket.emit("leave-room", { roomId });
       }
       activeSocket.off("connect", handleConnect);
+      activeSocket.off("disconnect", handleDisconnect);
       activeSocket.off("room-peers", handleRoomPeers);
       activeSocket.off("room-claimed", handleRoomClaimed);
       activeSocket.off("user-joined", handleUserJoined);
       activeSocket.off("receive-message", handleReceiveMessage);
+      activeSocket.off("peer-typing", handlePeerTyping);
+      activeSocket.off("call-mode-change", handleCallModeChange);
       activeSocket.off("offer", handleOffer);
       activeSocket.off("answer", handleAnswer);
       activeSocket.off("ice-candidate", handleIceCandidate);
@@ -438,6 +718,9 @@ export default function ChatRoomPage() {
       activeSocket.off("call-ended", handleCallEnded);
       activeSocket.off("user-left", handleUserLeft);
       activeSocket.off("connect_error", handleConnectError);
+      activeSocket.io?.off("reconnect_attempt", handleReconnectAttempt);
+      activeSocket.io?.off("reconnect_failed", handleReconnectFailed);
+      clearPeerTyping();
       cleanupPeer();
     };
   }, [
@@ -446,6 +729,7 @@ export default function ChatRoomPage() {
     inviteToken,
     createPeerWithMedia,
     cleanupPeer,
+    clearPeerTyping,
     endSessionAndRate,
     showNotice,
   ]);
@@ -479,15 +763,42 @@ export default function ChatRoomPage() {
     setMessage("");
   };
 
+  const handleTypingChange = useCallback(
+    (isTyping) => {
+      if (socket.connected) {
+        socket.emit("typing", { roomId, isTyping });
+      }
+    },
+    [roomId]
+  );
+
+  const handleManualReconnect = () => {
+    setConnectionState("reconnecting");
+    showNotice("Reconnecting to the room…", "info");
+    connectSocket({ inviteToken });
+  };
+
+  const handleCopyCurrentRoomUrl = async () => {
+    const currentUrl = window.location.href;
+    try {
+      await navigator.clipboard.writeText(currentUrl);
+      showNotice("Room link copied — paste it into Chrome or Safari.", "success");
+    } catch {
+      showNotice(`Open this URL in Chrome/Safari: ${currentUrl}`, "info");
+    }
+  };
+
   const startCall = async ({ video = true } = {}) => {
     try {
       const peer = await createPeerWithMedia({ video });
+      if (!peer) return;
       const offer = await peer.createOffer();
       await peer.setLocalDescription(offer);
       socket.emit("offer", { roomId, offer });
       notifyListener();
     } catch {
       cleanupPeer();
+      setShowWebViewTip(true);
       showNotice(
         video
           ? "Could not start video call. Check camera/mic permissions."
@@ -513,6 +824,18 @@ export default function ChatRoomPage() {
       track.enabled = !nextOff;
     });
     setIsCameraOff(nextOff);
+    if (socket.connected) {
+      socket.emit("call-mode-change", {
+        roomId,
+        mode: nextOff ? "audio" : "video",
+        reason: "user",
+      });
+    }
+    if (nextOff) {
+      stopStatsMonitor();
+    } else if (peerRef.current) {
+      startStatsMonitor(peerRef.current);
+    }
   };
 
   const handleCopyLink = async () => {
@@ -553,6 +876,9 @@ export default function ChatRoomPage() {
       : "bg-[#7fb5a4]/10 border-[#7fb5a4]/30 text-[#7fb5a4]";
 
   const isTimedOut = !peerName && !claimedByName && waitSeconds >= WAIT_FALLBACK_SECONDS;
+  const androidChromeUrl = isAndroid()
+    ? getAndroidChromeIntentUrl(window.location.href)
+    : "";
 
   const statusText = inCall
     ? hasRemoteStream
@@ -560,6 +886,10 @@ export default function ChatRoomPage() {
         ? "Video call connected"
         : "Voice call connected"
       : "Calling — waiting for listener"
+    : connectionState === "disconnected"
+    ? "Connection lost"
+    : connectionState === "reconnecting"
+    ? "Reconnecting to room…"
     : peerName
     ? `${peerName} is here`
     : claimedByName
@@ -575,12 +905,14 @@ export default function ChatRoomPage() {
         language={language}
         isConnected={Boolean(peerName)}
         isClaimed={Boolean(claimedByName)}
+        connectionState={connectionState}
         inCall={inCall}
         hasVideo={hasVideo}
         isMuted={isMuted}
         isCameraOff={isCameraOff}
         notifying={notifying}
         copied={copied}
+        onReconnect={handleManualReconnect}
         onStartCall={startCall}
         onEndCall={() => endSessionAndRate({ notifyPeer: true })}
         onEndSession={() => endSessionAndRate({ notifyPeer: true })}
@@ -597,6 +929,52 @@ export default function ChatRoomPage() {
           className={`border-b px-4 py-2 text-center text-xs ${noticeClasses}`}
         >
           {statusNotice}
+        </div>
+      )}
+
+      {/* Dismissible Telegram / in-app WebView browser tip */}
+      {showWebViewTip && (
+        <div
+          role="region"
+          aria-label="Browser compatibility tip"
+          className="border-b border-[#7fb5a4]/30 bg-[#11191b] px-4 py-2.5"
+        >
+          <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 text-[#d7e2df] min-w-0">
+              <Smartphone className="h-4 w-4 shrink-0 text-[#7fb5a4]" />
+              <span>
+                Having mic/camera issues? In-app browsers (like Telegram) can
+                block call permissions — open in Chrome or Safari.
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {androidChromeUrl && (
+                <a
+                  href={androidChromeUrl}
+                  className="inline-flex items-center gap-1 rounded-full border border-[#7fb5a4]/45 bg-[#7fb5a4]/15 px-3 py-1 font-medium text-[#f2ede4] hover:bg-[#7fb5a4]/25 transition"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  Open in Chrome
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={handleCopyCurrentRoomUrl}
+                className="inline-flex items-center gap-1 rounded-full border border-[rgba(232,224,210,0.18)] bg-[#0e1315] px-3 py-1 text-[#f2ede4] hover:border-[#7fb5a4]/50 transition"
+              >
+                <Copy className="h-3 w-3 text-[#7fb5a4]" />
+                Copy link
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowWebViewTip(false)}
+                aria-label="Dismiss browser tip"
+                className="flex h-6 w-6 items-center justify-center rounded-md text-[#98a3a1] hover:bg-white/10 hover:text-[#f2ede4]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -697,13 +1075,15 @@ export default function ChatRoomPage() {
                 autoPlay
                 playsInline
                 className={`h-full w-full object-cover ${
-                  hasRemoteStream && hasVideo ? "block" : "hidden"
+                  hasRemoteStream && hasVideo && !peerVideoPaused
+                    ? "block"
+                    : "hidden"
                 }`}
               />
-              {(!hasRemoteStream || !hasVideo) && (
+              {(!hasRemoteStream || !hasVideo || peerVideoPaused) && (
                 <div className="flex flex-col items-center gap-2 text-center px-4">
                   <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[#e6b88a]/18 text-[#e6b88a]">
-                    {hasVideo ? (
+                    {hasVideo && !peerVideoPaused ? (
                       <Video className="h-5 w-5" />
                     ) : (
                       <Mic className="h-5 w-5" />
@@ -718,7 +1098,7 @@ export default function ChatRoomPage() {
                   </p>
                 </div>
               )}
-              {hasRemoteStream && hasVideo && (
+              {hasRemoteStream && hasVideo && !peerVideoPaused && (
                 <span className="absolute bottom-2 left-2 rounded-lg bg-black/60 px-2 py-0.5 font-mono-label text-[11px] text-[#f2ede4]">
                   {peerName || "Listener"}
                 </span>
@@ -813,10 +1193,24 @@ export default function ChatRoomPage() {
         </div>
       </div>
 
+      {peerTypingName && (
+        <div className="bg-[#0b0f10] px-4 pb-1.5">
+          <div className="mx-auto flex max-w-4xl items-center gap-2 text-xs text-[#7fb5a4]">
+            <span className="inline-flex items-center gap-1" aria-hidden="true">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#7fb5a4] animate-bounce [animation-delay:-0.2s]" />
+              <span className="h-1.5 w-1.5 rounded-full bg-[#7fb5a4] animate-bounce [animation-delay:-0.1s]" />
+              <span className="h-1.5 w-1.5 rounded-full bg-[#7fb5a4] animate-bounce" />
+            </span>
+            <span>{peerTypingName} is typing…</span>
+          </div>
+        </div>
+      )}
+
       <ChatInput
         value={message}
         onChange={(e) => setMessage(e.target.value)}
         onSend={handleSendMessage}
+        onTypingChange={handleTypingChange}
       />
 
       <ReportModal

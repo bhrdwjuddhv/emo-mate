@@ -17,6 +17,7 @@ import {
   attachOptionalUser,
   requireAdminKey,
   requireAuth,
+  requireAuthOrInvite,
   requireRole,
   signRoomInviteToken,
   signToken,
@@ -241,6 +242,34 @@ export const createApp = ({
       telegramConfigured: isTelegramConfigured(),
       uptimeSeconds: Math.floor(process.uptime()),
     });
+  });
+
+  // WebRTC ICE server config (STUN defaults + optional TURN relay behind auth/invite)
+  app.get("/api/ice-servers", requireAuthOrInvite, (_req, res) => {
+    const iceServers = [
+      { urls: "stun:stun.l.google.com:19302" },
+      { urls: "stun:stun1.l.google.com:19302" },
+    ];
+
+    const rawTurnUrls = process.env.TURN_URL?.trim();
+    let turnConfigured = false;
+    if (rawTurnUrls) {
+      const urls = rawTurnUrls
+        .split(",")
+        .map((u) => u.trim())
+        .filter((u) => /^turns?:/i.test(u));
+      if (urls.length > 0) {
+        const turnServer = { urls };
+        const username = process.env.TURN_USERNAME?.trim();
+        const credential = process.env.TURN_CREDENTIAL?.trim();
+        if (username) turnServer.username = username;
+        if (credential) turnServer.credential = credential;
+        iceServers.push(turnServer);
+        turnConfigured = true;
+      }
+    }
+
+    return res.status(200).json({ iceServers, turnConfigured });
   });
 
   // Username generator

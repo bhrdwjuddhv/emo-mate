@@ -9,8 +9,10 @@ import {
   MicOff,
   Phone,
   PhoneOff,
+  RefreshCw,
   Video,
   VideoOff,
+  WifiOff,
 } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 
@@ -21,12 +23,14 @@ export default function ChatHeader({
   language = "",
   isConnected = false,
   isClaimed = false,
+  connectionState = "connected",
   inCall = false,
   hasVideo = true,
   isMuted = false,
   isCameraOff = false,
   notifying = false,
   copied = false,
+  onReconnect,
   onStartCall,
   onEndCall,
   onEndSession,
@@ -69,7 +73,11 @@ export default function ChatHeader({
           <div className="flex items-center gap-1.5 text-xs">
             <span
               className={`h-2 w-2 rounded-full ${
-                inCall || isConnected
+                connectionState === "disconnected"
+                  ? "bg-[#f28482]"
+                  : connectionState === "reconnecting"
+                  ? "bg-[#e6b88a] animate-pulse"
+                  : inCall || isConnected
                   ? "bg-[#6ee7b7]"
                   : isClaimed
                   ? "bg-[#e6b88a] animate-pulse"
@@ -82,6 +90,23 @@ export default function ChatHeader({
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
+        {connectionState !== "connected" && (
+          <button
+            type="button"
+            onClick={onReconnect}
+            title="Reconnect to chat server"
+            className="h-9 px-3 flex items-center gap-1.5 rounded-xl border border-[#e6b88a]/40 bg-[#e6b88a]/12 text-xs font-medium text-[#e6b88a] hover:bg-[#e6b88a]/22 transition"
+          >
+            {connectionState === "reconnecting" ? (
+              <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <WifiOff className="h-3.5 w-3.5" />
+            )}
+            <span>
+              {connectionState === "reconnecting" ? "Reconnecting" : "Reconnect"}
+            </span>
+          </button>
+        )}
         <Link
           to="/crisis-resources"
           target="_blank"

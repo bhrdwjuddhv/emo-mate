@@ -1,21 +1,68 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Send } from "lucide-react";
 
-export default function ChatInput({ value, onChange, onSend }) {
+const TYPING_IDLE_MS = 1800;
+
+export default function ChatInput({ value, onChange, onSend, onTypingChange }) {
   const [internalText, setInternalText] = useState("");
   const isControlled = value !== undefined && typeof onChange === "function";
   const text = isControlled ? value : internalText;
+  const typingTimerRef = useRef(null);
+  const isTypingRef = useRef(false);
+
+  const emitTypingStop = () => {
+    if (typingTimerRef.current) {
+      clearTimeout(typingTimerRef.current);
+      typingTimerRef.current = null;
+    }
+    if (isTypingRef.current) {
+      isTypingRef.current = false;
+      onTypingChange?.(false);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (typingTimerRef.current) {
+        clearTimeout(typingTimerRef.current);
+        typingTimerRef.current = null;
+      }
+      if (isTypingRef.current) {
+        isTypingRef.current = false;
+        onTypingChange?.(false);
+      }
+    };
+  }, [onTypingChange]);
 
   const handleChange = (e) => {
+    const nextVal = e.target.value;
     if (isControlled) {
       onChange(e);
     } else {
-      setInternalText(e.target.value);
+      setInternalText(nextVal);
+    }
+
+    if (onTypingChange) {
+      if (!nextVal.trim()) {
+        emitTypingStop();
+      } else {
+        if (!isTypingRef.current) {
+          isTypingRef.current = true;
+          onTypingChange(true);
+        }
+        if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+        typingTimerRef.current = setTimeout(() => {
+          isTypingRef.current = false;
+          typingTimerRef.current = null;
+          onTypingChange(false);
+        }, TYPING_IDLE_MS);
+      }
     }
   };
 
   const handleSend = () => {
     if (!text.trim()) return;
+    emitTypingStop();
     onSend?.(text);
     if (!isControlled) {
       setInternalText("");
@@ -28,6 +75,7 @@ export default function ChatInput({ value, onChange, onSend }) {
         <input
           value={text}
           onChange={handleChange}
+          onBlur={emitTypingStop}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
               e.preventDefault();

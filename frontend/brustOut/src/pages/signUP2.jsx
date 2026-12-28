@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import axios from "axios";
 import { Eye, EyeOff, RefreshCw, Sprout } from "lucide-react";
@@ -22,6 +22,7 @@ export default function SignUpPage() {
 
   const [generating, setGenerating] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [wakingServer, setWakingServer] = useState(false);
   const [formError, setFormError] = useState("");
   const [checkState, setCheckState] = useState({
     username: "",
@@ -30,39 +31,60 @@ export default function SignUpPage() {
   });
 
   const genRequestIdRef = useRef(0);
+  const wakeTimerRef = useRef(null);
   const mountedRef = useRef(true);
   const navigate = useNavigate();
 
-  const requestGeneratedUsername = async (requestId) => {
-    try {
-      const url = buildApiUrl("/user/generate-username");
-      const res = await api.get(url);
-      const generated = res?.data?.username;
+  const startWakeTimer = useCallback(() => {
+    if (wakeTimerRef.current) clearTimeout(wakeTimerRef.current);
+    wakeTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) setWakingServer(true);
+    }, 3500);
+  }, []);
 
-      if (typeof generated !== "string" || !generated.trim()) {
-        throw new Error(
-          "Could not load a generated anonymous name. Check VITE_API_URL."
-        );
-      }
-
-      if (!mountedRef.current || requestId !== genRequestIdRef.current) return;
-
-      setFormData((prev) => ({ ...prev, username: generated.trim() }));
-      setFormError("");
-    } catch (err) {
-      if (!mountedRef.current || requestId !== genRequestIdRef.current) return;
-      setFormError(
-        getApiErrorMessage(
-          err,
-          "Could not generate an anonymous name. Please enter one manually or retry."
-        )
-      );
-    } finally {
-      if (mountedRef.current && requestId === genRequestIdRef.current) {
-        setGenerating(false);
-      }
+  const stopWakeTimer = useCallback(() => {
+    if (wakeTimerRef.current) {
+      clearTimeout(wakeTimerRef.current);
+      wakeTimerRef.current = null;
     }
-  };
+    if (mountedRef.current) setWakingServer(false);
+  }, []);
+
+  const requestGeneratedUsername = useCallback(
+    async (requestId) => {
+      startWakeTimer();
+      try {
+        const url = buildApiUrl("/user/generate-username");
+        const res = await api.get(url);
+        const generated = res?.data?.username;
+
+        if (typeof generated !== "string" || !generated.trim()) {
+          throw new Error(
+            "Could not load a generated anonymous name. Check VITE_API_URL."
+          );
+        }
+
+        if (!mountedRef.current || requestId !== genRequestIdRef.current) return;
+
+        setFormData((prev) => ({ ...prev, username: generated.trim() }));
+        setFormError("");
+      } catch (err) {
+        if (!mountedRef.current || requestId !== genRequestIdRef.current) return;
+        setFormError(
+          getApiErrorMessage(
+            err,
+            "Could not generate an anonymous name. Please enter one manually or retry."
+          )
+        );
+      } finally {
+        stopWakeTimer();
+        if (mountedRef.current && requestId === genRequestIdRef.current) {
+          setGenerating(false);
+        }
+      }
+    },
+    [startWakeTimer, stopWakeTimer]
+  );
 
   const generateUsername = () => {
     const requestId = ++genRequestIdRef.current;
@@ -78,8 +100,12 @@ export default function SignUpPage() {
 
     return () => {
       mountedRef.current = false;
+      if (wakeTimerRef.current) {
+        clearTimeout(wakeTimerRef.current);
+        wakeTimerRef.current = null;
+      }
     };
-  }, []);
+  }, [requestGeneratedUsername]);
 
   const trimmedUsername = formData.username.trim();
   const usernameCheck = validateUsernameInput(formData.username);
@@ -179,6 +205,7 @@ export default function SignUpPage() {
     }
 
     setSubmitting(true);
+    startWakeTimer();
 
     try {
       const url = buildApiUrl("/user/signup");
@@ -209,6 +236,7 @@ export default function SignUpPage() {
     } catch (err) {
       setFormError(getApiErrorMessage(err, "Signup failed. Please try again."));
     } finally {
+      stopWakeTimer();
       if (mountedRef.current) {
         setSubmitting(false);
       }
@@ -347,6 +375,16 @@ export default function SignUpPage() {
               and understand EmoMate is peer support, not a medical service.
             </label>
           </div>
+
+          {wakingServer && (
+            <p
+              role="status"
+              className="mt-4 rounded-xl border border-[#e6b88a]/35 bg-[#e6b88a]/10 px-3.5 py-2.5 text-xs text-[#e6b88a]"
+            >
+              Waking up the server — free hosting can take ~30s on the first
+              visit. Thanks for waiting.
+            </p>
+          )}
 
           {formError && (
             <p

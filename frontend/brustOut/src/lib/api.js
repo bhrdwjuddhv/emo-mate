@@ -41,7 +41,7 @@ export const buildApiUrl = (path) => {
 };
 
 export const api = axios.create({
-  timeout: 15000,
+  timeout: 45000,
 });
 
 export const getStoredUser = () => {
@@ -218,7 +218,7 @@ export const getApiErrorMessage = (err, fallback) => {
     return "Too many attempts. Please wait a moment and try again.";
   }
   if (err?.code === "ECONNABORTED") {
-    return "Request timed out. Please try again.";
+    return "Request timed out. The server may still be waking up—please try again in a few seconds.";
   }
   if (!err?.response && err?.message?.includes("VITE_API_URL")) {
     return err.message;

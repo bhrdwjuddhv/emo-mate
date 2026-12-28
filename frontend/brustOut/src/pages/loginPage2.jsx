@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Eye, EyeOff, Moon } from "lucide-react";
 import {
@@ -18,7 +18,15 @@ export default function Login() {
   });
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [wakingServer, setWakingServer] = useState(false);
   const [error, setError] = useState("");
+  const wakeTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (wakeTimerRef.current) clearTimeout(wakeTimerRef.current);
+    };
+  }, []);
 
   const handleLogin = async (e) => {
     e.preventDefault();
@@ -34,6 +42,9 @@ export default function Login() {
 
     setError("");
     setSubmitting(true);
+    setWakingServer(false);
+    if (wakeTimerRef.current) clearTimeout(wakeTimerRef.current);
+    wakeTimerRef.current = setTimeout(() => setWakingServer(true), 3500);
 
     try {
       const url = buildApiUrl("/user/login");
@@ -64,6 +75,11 @@ export default function Login() {
     } catch (err) {
       setError(getApiErrorMessage(err, "Login failed. Please try again."));
     } finally {
+      if (wakeTimerRef.current) {
+        clearTimeout(wakeTimerRef.current);
+        wakeTimerRef.current = null;
+      }
+      setWakingServer(false);
       setSubmitting(false);
     }
   };
@@ -151,6 +167,16 @@ export default function Login() {
               )}
             </button>
           </div>
+
+          {wakingServer && (
+            <p
+              role="status"
+              className="mb-4 rounded-xl border border-[#e6b88a]/35 bg-[#e6b88a]/10 px-3.5 py-2.5 text-xs text-[#e6b88a]"
+            >
+              Waking up the server — free hosting can take ~30s on the first
+              visit. Thanks for waiting.
+            </p>
+          )}
 
           {error && (
             <p

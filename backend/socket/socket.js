@@ -195,6 +195,34 @@ const initSocket = (io) => {
       });
     });
 
+    // Typing indicator (membership-checked)
+    socket.on("typing", (payload) => {
+      if (!isPlainObject(payload)) return;
+      const roomId = getJoinedRoomId(socket, payload.roomId);
+      if (!roomId) return;
+
+      socket.to(roomId).emit("peer-typing", {
+        name: socket.data.name || "Participant",
+        isTyping: Boolean(payload.isTyping),
+        socketId: socket.id,
+      });
+    });
+
+    // Call mode / video-to-audio fallback notification
+    socket.on("call-mode-change", (payload) => {
+      if (!isPlainObject(payload)) return;
+      const roomId = getJoinedRoomId(socket, payload.roomId);
+      if (!roomId) return;
+      if (!["audio", "video"].includes(payload.mode)) return;
+
+      socket.to(roomId).emit("call-mode-change", {
+        name: socket.data.name || "Participant",
+        mode: payload.mode,
+        reason: payload.reason === "weak-network" ? "weak-network" : "user",
+        socketId: socket.id,
+      });
+    });
+
     // WebRTC signaling (extra socketId argument stays compatible with 1-arg listeners)
     socket.on("offer", (payload) => {
       if (!isPlainObject(payload)) return;

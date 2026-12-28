@@ -99,6 +99,30 @@ export const requireAuth = (req, res, next) => {
   }
 };
 
+export const requireAuthOrInvite = (req, res, next) => {
+  const token = extractBearerToken(req.headers.authorization);
+  if (token) {
+    try {
+      req.user = verifyToken(token);
+      return next();
+    } catch {
+      return res.status(401).json({ error: "Invalid or expired token" });
+    }
+  }
+
+  const inviteToken = req.headers["x-invite-token"];
+  if (typeof inviteToken === "string" && inviteToken.trim()) {
+    try {
+      req.invite = verifyRoomInviteToken(inviteToken.trim());
+      return next();
+    } catch {
+      return res.status(401).json({ error: "Invalid or expired invite link" });
+    }
+  }
+
+  return res.status(401).json({ error: "Authentication required" });
+};
+
 export const attachOptionalUser = (req, _res, next) => {
   const token = extractBearerToken(req.headers.authorization);
   if (!token) return next();
