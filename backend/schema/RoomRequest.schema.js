@@ -42,6 +42,10 @@ const roomRequestSchema = new mongoose.Schema({
     enum: ROOM_REQUEST_STATUSES,
     default: "waiting",
   },
+  isPriority: {
+    type: Boolean,
+    default: false,
+  },
   claimedBy: {
     type: mongoose.Schema.Types.ObjectId,
     ref: "Listener",

@@ -10,8 +10,13 @@ import Feedback from "../schema/Feedback.schema.js";
 import Report from "../schema/Report.schema.js";
 import RoomRequest from "../schema/RoomRequest.schema.js";
 import PushSubscription from "../schema/PushSubscription.schema.js";
+import PaymentOrder from "../schema/PaymentOrder.schema.js";
 import { createApp } from "../config/app.js";
 import initSocket from "../socket/socket.js";
+import {
+  verifyPaymentSignature,
+  verifyWebhookSignature,
+} from "../utils/razorpay.js";
 import {
   buildVapidAuthHeader,
   encryptWebPushPayload,
@@ -1293,6 +1298,245 @@ describe("HTTP routes", () => {
       else process.env.ADMIN_KEY = savedAdminKey;
       if (savedGemini === undefined) delete process.env.GEMINI_API_KEY;
       else process.env.GEMINI_API_KEY = savedGemini;
+    }
+  });
+
+  test("Razorpay micro-packs: server-side pricing, client verify does NOT grant, webhook grants idempotently", async (t) => {
+    const savedKeyId = process.env.RAZORPAY_KEY_ID;
+    const savedKeySecret = process.env.RAZORPAY_KEY_SECRET;
+    const savedWebhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
+
+    try {
+      delete process.env.RAZORPAY_KEY_ID;
+      delete process.env.RAZORPAY_KEY_SECRET;
+      delete process.env.RAZORPAY_WEBHOOK_SECRET;
+
+      const createdOrders = [];
+      const { server, baseUrl } = await startTestServer({
+        createPaymentOrder: async (params) => {
+          createdOrders.push(params);
+          return { id: "order_test_123", amount: params.amountPaise, currency: params.currency };
+        },
+      });
+      servers.push(server);
+
+      const userToken = signToken({
+        sub: "507f1f77bcf86cd799439011",
+        username: "softwind",
+        role: "user",
+      });
+
+      // Public plans always available and honest when unconfigured
+      const plansRes = await jsonFetch(`${baseUrl}/api/plans`);
+      assert.equal(plansRes.status, 200);
+      assert.equal(plansRes.body.configured, false);
+      assert.deepEqual(
+        plansRes.body.plans.map((p) => p.amountInr),
+        [29, 49, 99]
+      );
+
+      // Order returns 503 when unconfigured
+      const unconfOrder = await jsonFetch(`${baseUrl}/api/payments/razorpay/order`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${userToken}` },
+        body: JSON.stringify({ planId: "comfort_pack_49" }),
+      });
+      assert.equal(unconfOrder.status, 503);
+
+      // Configure Razorpay test secrets
+      process.env.RAZORPAY_KEY_ID = "rzp_test_abc";
+      process.env.RAZORPAY_KEY_SECRET = "test_key_secret_123456";
+      process.env.RAZORPAY_WEBHOOK_SECRET = "test_webhook_secret_123456";
+
+      // Reject unknown plan
+      const badPlan = await jsonFetch(`${baseUrl}/api/payments/razorpay/order`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${userToken}` },
+        body: JSON.stringify({ planId: "hack_free_pack" }),
+      });
+      assert.equal(badPlan.status, 400);
+
+      // In-memory order & user entitlement store for full lifecycle test
+      let storedOrder = null;
+      let storedUser = {
+        _id: "507f1f77bcf86cd799439011",
+        entitlements: { priorityCredits: 0, passExpiresAt: null, totalPaidInr: 0 },
+      };
+
+      t.mock.method(PaymentOrder, "create", async (doc) => {
+        storedOrder = { _id: "po1", ...doc };
+        return storedOrder;
+      });
+      t.mock.method(PaymentOrder, "findOne", async (filter) => {
+        if (storedOrder && filter.razorpayOrderId === storedOrder.razorpayOrderId) {
+          return storedOrder;
+        }
+        return null;
+      });
+      t.mock.method(PaymentOrder, "findOneAndUpdate", async (filter, update) => {
+        if (!storedOrder || filter.razorpayOrderId !== storedOrder.razorpayOrderId) {
+          if (!filter._id || filter._id !== storedOrder?._id) return null;
+        }
+        if (
+          filter.entitlementGranted === false &&
+          storedOrder.entitlementGranted === true
+        ) {
+          return null; // atomic idempotency guard!
+        }
+        storedOrder = { ...storedOrder, ...update };
+        return storedOrder;
+      });
+      t.mock.method(User, "findById", () => ({
+        select: async () => storedUser,
+      }));
+      t.mock.method(User, "findByIdAndUpdate", async (_id, update) => {
+        if (update.$inc) {
+          storedUser.entitlements.priorityCredits +=
+            update.$inc["entitlements.priorityCredits"] || 0;
+          storedUser.entitlements.totalPaidInr +=
+            update.$inc["entitlements.totalPaidInr"] || 0;
+        }
+        if (update.$set?.["entitlements.passExpiresAt"]) {
+          storedUser.entitlements.passExpiresAt =
+            update.$set["entitlements.passExpiresAt"];
+        }
+        return storedUser;
+      });
+
+      // Client tries to spoof amountPaise=100; backend MUST charge catalog price 4900
+      const orderRes = await jsonFetch(`${baseUrl}/api/payments/razorpay/order`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${userToken}` },
+        body: JSON.stringify({ planId: "comfort_pack_49", amountPaise: 100 }),
+      });
+      assert.equal(orderRes.status, 201);
+      assert.equal(orderRes.body.amountPaise, 4900);
+      assert.equal(createdOrders[0].amountPaise, 4900);
+
+      // Client verify checks signature but MUST NOT grant credits
+      const badClientSig = await jsonFetch(
+        `${baseUrl}/api/payments/razorpay/verify-client`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${userToken}` },
+          body: JSON.stringify({
+            razorpay_order_id: "order_test_123",
+            razorpay_payment_id: "pay_test_456",
+            razorpay_signature: "0000",
+          }),
+        }
+      );
+      assert.equal(badClientSig.status, 400);
+
+      const goodClientSigHex = crypto
+        .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
+        .update("order_test_123|pay_test_456")
+        .digest("hex");
+      const goodClientVerify = await jsonFetch(
+        `${baseUrl}/api/payments/razorpay/verify-client`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${userToken}` },
+          body: JSON.stringify({
+            razorpay_order_id: "order_test_123",
+            razorpay_payment_id: "pay_test_456",
+            razorpay_signature: goodClientSigHex,
+          }),
+        }
+      );
+      assert.equal(goodClientVerify.status, 200);
+      assert.equal(goodClientVerify.body.verified, true);
+      assert.equal(goodClientVerify.body.entitlementGranted, false);
+      assert.equal(storedUser.entitlements.priorityCredits, 0);
+
+      // Webhook rejects invalid signature
+      const webhookPayload = JSON.stringify({
+        event: "payment.captured",
+        payload: {
+          payment: {
+            entity: { id: "pay_test_456", order_id: "order_test_123" },
+          },
+        },
+      });
+      const badWebhook = await fetch(`${baseUrl}/api/payments/razorpay/webhook`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-razorpay-signature": "deadbeef",
+        },
+        body: webhookPayload,
+      });
+      assert.equal(badWebhook.status, 401);
+      assert.equal(storedUser.entitlements.priorityCredits, 0);
+
+      // Valid signed webhook grants 3 credits for ₹49 Comfort Pack
+      const validWebhookSig = crypto
+        .createHmac("sha256", process.env.RAZORPAY_WEBHOOK_SECRET)
+        .update(Buffer.from(webhookPayload, "utf8"))
+        .digest("hex");
+      const okWebhook = await fetch(`${baseUrl}/api/payments/razorpay/webhook`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-razorpay-signature": validWebhookSig,
+          "x-razorpay-event-id": "evt_1",
+        },
+        body: webhookPayload,
+      });
+      const okWebhookJson = await okWebhook.json();
+      assert.equal(okWebhook.status, 200);
+      assert.equal(okWebhookJson.entitlementGranted, true);
+      assert.equal(storedUser.entitlements.priorityCredits, 3);
+      assert.equal(storedUser.entitlements.totalPaidInr, 49);
+
+      // Duplicate webhook replay MUST be idempotent (still 3 credits, not 6!)
+      const replayWebhook = await fetch(`${baseUrl}/api/payments/razorpay/webhook`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-razorpay-signature": validWebhookSig,
+          "x-razorpay-event-id": "evt_1",
+        },
+        body: webhookPayload,
+      });
+      const replayJson = await replayWebhook.json();
+      assert.equal(replayWebhook.status, 200);
+      assert.equal(replayJson.duplicate, true);
+      assert.equal(storedUser.entitlements.priorityCredits, 3);
+
+      // Verify signature helper unit assertions
+      assert.equal(
+        verifyPaymentSignature({
+          orderId: "order_test_123",
+          paymentId: "pay_test_456",
+          signature: goodClientSigHex,
+          secret: process.env.RAZORPAY_KEY_SECRET,
+        }),
+        true
+      );
+      assert.equal(
+        verifyWebhookSignature({
+          rawBody: Buffer.from(webhookPayload, "utf8"),
+          signature: validWebhookSig,
+          webhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET,
+        }),
+        true
+      );
+      assert.equal(
+        verifyWebhookSignature({
+          rawBody: Buffer.from(webhookPayload + " ", "utf8"),
+          signature: validWebhookSig,
+          webhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET,
+        }),
+        false
+      );
+    } finally {
+      if (savedKeyId === undefined) delete process.env.RAZORPAY_KEY_ID;
+      else process.env.RAZORPAY_KEY_ID = savedKeyId;
+      if (savedKeySecret === undefined) delete process.env.RAZORPAY_KEY_SECRET;
+      else process.env.RAZORPAY_KEY_SECRET = savedKeySecret;
+      if (savedWebhookSecret === undefined) delete process.env.RAZORPAY_WEBHOOK_SECRET;
+      else process.env.RAZORPAY_WEBHOOK_SECRET = savedWebhookSecret;
     }
   });
 });

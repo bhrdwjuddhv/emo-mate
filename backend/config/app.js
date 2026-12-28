@@ -14,6 +14,17 @@ import Feedback, {
 import Report, { REPORT_REASONS } from "../schema/Report.schema.js";
 import RoomRequest from "../schema/RoomRequest.schema.js";
 import PushSubscription from "../schema/PushSubscription.schema.js";
+import PaymentOrder from "../schema/PaymentOrder.schema.js";
+import {
+  PLAN_CATALOG,
+  createRazorpayOrder,
+  getPlanById,
+  getRazorpayConfig,
+  isRazorpayConfigured,
+  isRazorpayWebhookConfigured,
+  verifyPaymentSignature,
+  verifyWebhookSignature,
+} from "../utils/razorpay.js";
 import {
   getVapidConfig,
   isSafePushEndpoint,
@@ -241,6 +252,7 @@ export const createApp = ({
   sendPasswordResetAlert = sendTelegramPasswordResetAlert,
   sendWebPush = sendWebPushNotification,
   warmupReply = getWarmupReply,
+  createPaymentOrder = createRazorpayOrder,
 } = {}) => {
   const app = express();
 
@@ -249,9 +261,6 @@ export const createApp = ({
   if (process.env.TRUST_PROXY === "true" || process.env.TRUST_PROXY === "1") {
     app.set("trust proxy", 1);
   }
-
-  app.use(cors({ origin: corsOriginCheck }));
-  app.use(express.json({ limit: "16kb" }));
 
   const usernameLimiter = createRateLimiter({
     windowMs: 60 * 1000,
@@ -306,6 +315,131 @@ export const createApp = ({
     max: 25,
     message: "Too many warm-up prompts sent. Please take a slow breath and try again shortly.",
   });
+
+  const paymentOrderLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 15,
+    message: "Too many checkout attempts. Please wait a few minutes.",
+  });
+
+  // Mount Razorpay webhook with raw body BEFORE express.json so HMAC uses exact untouched bytes
+  app.post(
+    "/api/payments/razorpay/webhook",
+    express.raw({ type: "application/json", limit: "64kb" }),
+    asyncHandler(async (req, res) => {
+      const { webhookSecret } = getRazorpayConfig();
+      if (!webhookSecret) {
+        return res.status(503).json({
+          error: "Razorpay webhook secret is not configured on the server.",
+        });
+      }
+
+      const signature = req.headers["x-razorpay-signature"];
+      const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from("");
+      if (!signature || rawBody.length === 0) {
+        return res.status(400).json({ error: "Missing webhook signature or payload." });
+      }
+
+      if (
+        !verifyWebhookSignature({
+          rawBody,
+          signature: String(signature),
+          webhookSecret,
+        })
+      ) {
+        return res.status(401).json({ error: "Invalid webhook signature." });
+      }
+
+      let event;
+      try {
+        event = JSON.parse(rawBody.toString("utf8"));
+      } catch {
+        return res.status(400).json({ error: "Invalid webhook JSON payload." });
+      }
+
+      const eventType = event?.event || "";
+      const eventId = String(req.headers["x-razorpay-event-id"] || "").slice(0, 128);
+      const paymentEntity = event?.payload?.payment?.entity || null;
+      const orderEntity = event?.payload?.order?.entity || null;
+      const razorpayOrderId = paymentEntity?.order_id || orderEntity?.id || "";
+      const razorpayPaymentId = paymentEntity?.id || "";
+
+      if (!razorpayOrderId) {
+        return res.status(200).json({ received: true, ignored: true });
+      }
+
+      if (eventType === "payment.captured" || eventType === "order.paid") {
+        // Atomic idempotency guard: entitlementGranted flips false -> true at most once
+        const paidOrder = await PaymentOrder.findOneAndUpdate(
+          { razorpayOrderId, entitlementGranted: false },
+          {
+            status: "paid",
+            entitlementGranted: true,
+            verifiedVia: "webhook",
+            ...(razorpayPaymentId ? { razorpayPaymentId } : {}),
+            ...(eventId ? { webhookEventId: eventId } : {}),
+            paidAt: new Date(),
+          },
+          { new: true }
+        );
+
+        if (!paidOrder) {
+          return res.status(200).json({ received: true, duplicate: true });
+        }
+
+        const plan = getPlanById(paidOrder.planId);
+        if (plan && paidOrder.userId) {
+          const user = await User.findById(paidOrder.userId).select("entitlements");
+          if (user) {
+            const now = new Date();
+            const amountInr = Math.round(paidOrder.amountPaise / 100);
+            const currentExpiry = user.entitlements?.passExpiresAt
+              ? new Date(user.entitlements.passExpiresAt)
+              : null;
+            const baseExpiry =
+              currentExpiry && currentExpiry > now ? currentExpiry : now;
+            const nextUpdates = {
+              $inc: {
+                "entitlements.totalPaidInr": amountInr,
+                ...(plan.priorityCredits > 0
+                  ? { "entitlements.priorityCredits": plan.priorityCredits }
+                  : {}),
+              },
+            };
+            if (plan.passDays > 0) {
+              const newExpiry = new Date(
+                baseExpiry.getTime() + plan.passDays * 24 * 60 * 60 * 1000
+              );
+              nextUpdates.$set = { "entitlements.passExpiresAt": newExpiry };
+            }
+            await User.findByIdAndUpdate(paidOrder.userId, nextUpdates);
+          }
+        }
+
+        return res.status(200).json({
+          received: true,
+          entitlementGranted: true,
+          orderId: razorpayOrderId,
+        });
+      }
+
+      if (eventType === "payment.failed") {
+        await PaymentOrder.findOneAndUpdate(
+          { razorpayOrderId, status: { $nin: ["paid", "refunded"] } },
+          {
+            status: "failed",
+            ...(razorpayPaymentId ? { razorpayPaymentId } : {}),
+          }
+        );
+        return res.status(200).json({ received: true, status: "failed" });
+      }
+
+      return res.status(200).json({ received: true, ignored: true });
+    })
+  );
+
+  app.use(cors({ origin: corsOriginCheck }));
+  app.use(express.json({ limit: "16kb" }));
 
   const dispatchWebPushAlerts = async ({
     roomId,
@@ -377,9 +511,172 @@ export const createApp = ({
       telegramConfigured: isTelegramConfigured(),
       webPushConfigured: isWebPushConfigured(),
       aiWarmupConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      razorpayConfigured: isRazorpayConfigured(),
+      razorpayWebhookConfigured: isRazorpayWebhookConfigured(),
       uptimeSeconds: Math.floor(process.uptime()),
     });
   });
+
+  // Public server-authoritative micro-pack & pass catalog (never exposes secrets)
+  app.get("/api/plans", (_req, res) => {
+    return res.status(200).json({
+      configured: isRazorpayConfigured(),
+      webhookConfigured: isRazorpayWebhookConfigured(),
+      plans: PLAN_CATALOG,
+    });
+  });
+
+  // Create a Razorpay order using server-side catalog pricing (never trusts client amount)
+  app.post(
+    "/api/payments/razorpay/order",
+    requireAuth,
+    requireRole("user"),
+    paymentOrderLimiter,
+    asyncHandler(async (req, res) => {
+      if (!isRazorpayConfigured()) {
+        return res.status(503).json({
+          error:
+            "Razorpay payments are not configured on the server yet. Core peer support remains free.",
+          configured: false,
+        });
+      }
+
+      const body = isPlainObject(req.body) ? req.body : {};
+      const plan = getPlanById(body.planId);
+      if (!plan) {
+        return res.status(400).json({ error: "Invalid plan selected." });
+      }
+
+      const receipt = `em_${String(req.user.sub).slice(-6)}_${Date.now()}`.slice(
+        0,
+        40
+      );
+      const order = await createPaymentOrder({
+        amountPaise: plan.amountPaise,
+        currency: plan.currency,
+        receipt,
+        notes: {
+          planId: plan.id,
+          userId: String(req.user.sub),
+        },
+      });
+
+      if (!order?.id) {
+        return res
+          .status(502)
+          .json({ error: "Could not create Razorpay order right now." });
+      }
+
+      await PaymentOrder.create({
+        userId: req.user.sub,
+        planId: plan.id,
+        amountPaise: plan.amountPaise,
+        currency: plan.currency,
+        razorpayOrderId: order.id,
+        status: "created",
+        entitlementGranted: false,
+      });
+
+      return res.status(201).json({
+        keyId: getRazorpayConfig().keyId,
+        orderId: order.id,
+        amountPaise: plan.amountPaise,
+        currency: plan.currency,
+        plan,
+      });
+    })
+  );
+
+  // Client checkout signature check only — DOES NOT grant entitlements (webhook-only!)
+  app.post(
+    "/api/payments/razorpay/verify-client",
+    requireAuth,
+    requireRole("user"),
+    asyncHandler(async (req, res) => {
+      if (!isRazorpayConfigured()) {
+        return res.status(503).json({ error: "Razorpay is not configured." });
+      }
+
+      const body = isPlainObject(req.body) ? req.body : {};
+      const orderId =
+        typeof body.razorpay_order_id === "string"
+          ? body.razorpay_order_id.trim()
+          : "";
+      const paymentId =
+        typeof body.razorpay_payment_id === "string"
+          ? body.razorpay_payment_id.trim()
+          : "";
+      const signature =
+        typeof body.razorpay_signature === "string"
+          ? body.razorpay_signature.trim()
+          : "";
+
+      if (!orderId || !paymentId || !signature) {
+        return res.status(400).json({ error: "Missing Razorpay payment fields." });
+      }
+
+      if (!verifyPaymentSignature({ orderId, paymentId, signature })) {
+        return res.status(400).json({ error: "Invalid payment signature." });
+      }
+
+      const orderDoc = await PaymentOrder.findOne({
+        razorpayOrderId: orderId,
+        userId: req.user.sub,
+      });
+      if (!orderDoc) {
+        return res.status(404).json({ error: "Payment order not found." });
+      }
+
+      if (orderDoc.status === "created") {
+        await PaymentOrder.findOneAndUpdate(
+          { _id: orderDoc._id, status: "created" },
+          { status: "signature_verified", razorpayPaymentId: paymentId }
+        );
+      }
+
+      return res.status(200).json({
+        verified: true,
+        entitlementGranted: Boolean(orderDoc.entitlementGranted),
+        status:
+          orderDoc.status === "created" ? "signature_verified" : orderDoc.status,
+        message: orderDoc.entitlementGranted
+          ? "Payment verified and added to your account."
+          : "Payment signature verified. Entitlements unlock as soon as Razorpay's server webhook confirms capture.",
+      });
+    })
+  );
+
+  // User entitlements & recent payment orders
+  app.get(
+    "/user/entitlements",
+    requireAuth,
+    requireRole("user"),
+    asyncHandler(async (req, res) => {
+      const user = await User.findById(req.user.sub).select("entitlements");
+      if (!user) {
+        return res.status(404).json({ error: "User not found" });
+      }
+
+      const passExpiresAt = user.entitlements?.passExpiresAt || null;
+      const isPassActive = Boolean(
+        passExpiresAt && new Date(passExpiresAt).getTime() > Date.now()
+      );
+      const orders = await PaymentOrder.find({ userId: req.user.sub })
+        .select(
+          "planId amountPaise currency razorpayOrderId status entitlementGranted paidAt createdAt"
+        )
+        .sort({ createdAt: -1 })
+        .limit(10);
+
+      return res.status(200).json({
+        priorityCredits: Number(user.entitlements?.priorityCredits) || 0,
+        passExpiresAt,
+        isPassActive,
+        totalPaidInr: Number(user.entitlements?.totalPaidInr) || 0,
+        orders,
+      });
+    })
+  );
 
   // Public VAPID key for listener Web Push subscriptions
   app.get("/api/push/public-key", (_req, res) => {
@@ -608,6 +905,7 @@ export const createApp = ({
           { $unset: { userId: "" }, callerName: "Deleted user" }
         ),
         Feedback.updateMany({ userId }, { $unset: { userId: "" } }),
+        PaymentOrder.updateMany({ userId }, { $unset: { userId: "" } }),
       ]);
 
       return res.status(200).json({
@@ -1221,6 +1519,7 @@ export const createApp = ({
         topic: rawTopic,
         language: rawLanguage,
         preferredListenerId: rawPreferredId,
+        usePriority: rawUsePriority,
       } = body;
 
       if (typeof rawRoomId !== "string" || !ROOM_ID_PATTERN.test(rawRoomId.trim())) {
@@ -1264,6 +1563,24 @@ export const createApp = ({
         }
       }
 
+      let isPriority = false;
+      if (rawUsePriority === true && req.user?.role === "user" && userId) {
+        const userEnt = await User.findById(userId).select("entitlements");
+        const passExpiresAt = userEnt?.entitlements?.passExpiresAt;
+        if (passExpiresAt && new Date(passExpiresAt).getTime() > Date.now()) {
+          isPriority = true;
+        } else {
+          const decremented = await User.findOneAndUpdate(
+            { _id: userId, "entitlements.priorityCredits": { $gte: 1 } },
+            { $inc: { "entitlements.priorityCredits": -1 } },
+            { new: true }
+          );
+          if (decremented) {
+            isPriority = true;
+          }
+        }
+      }
+
       const updatePayload = {
         roomId,
         userId,
@@ -1271,6 +1588,7 @@ export const createApp = ({
         topic,
         language,
         status: "waiting",
+        isPriority,
         createdAt: new Date(),
         ...(preferredListenerId
           ? { preferredListenerId, preferredListenerName }
@@ -1326,6 +1644,7 @@ export const createApp = ({
               topic,
               language,
               preferredListenerName,
+              isPriority,
               joinUrl,
             });
             if (result && result.sentCount > 0) {
@@ -1374,7 +1693,7 @@ export const createApp = ({
           { status: "claimed", claimedBy: listenerId },
         ],
       })
-        .sort({ createdAt: -1 })
+        .sort({ isPriority: -1, createdAt: -1 })
         .limit(30);
 
       return res.status(200).json({ requests });

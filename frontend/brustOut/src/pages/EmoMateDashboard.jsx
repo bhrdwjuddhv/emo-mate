@@ -10,6 +10,7 @@ import {
   MessageCircle,
   RefreshCw,
   Star,
+  Zap,
 } from "lucide-react";
 import {
   api,
@@ -411,6 +412,12 @@ export default function EmoMateDashboard() {
                       </div>
 
                       <div className="flex flex-wrap gap-2 text-xs">
+                        {req.isPriority && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-[#e6b88a]/70 bg-[#e6b88a]/25 px-2.5 py-0.5 font-semibold text-[#f2ede4]">
+                            <Zap className="h-3 w-3 text-[#e6b88a]" />
+                            Priority
+                          </span>
+                        )}
                         {req.preferredListenerId &&
                           String(req.preferredListenerId) === String(listener.id) && (
                             <span className="rounded-full border border-[#e6b88a]/60 bg-[#e6b88a]/20 px-2.5 py-0.5 font-medium text-[#e6b88a]">

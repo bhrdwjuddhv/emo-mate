@@ -11,6 +11,7 @@ import {
   Star,
   Trash2,
   X,
+  Zap,
 } from "lucide-react";
 import {
   api,
@@ -55,6 +56,12 @@ const UserDashboard = () => {
   const [sessions, setSessions] = useState([]);
   const [favoriteListeners, setFavoriteListeners] = useState([]);
   const [preferredListener, setPreferredListener] = useState(null);
+  const [entitlements, setEntitlements] = useState({
+    priorityCredits: 0,
+    isPassActive: false,
+    passExpiresAt: null,
+  });
+  const [usePriority, setUsePriority] = useState(false);
   const [favBusyId, setFavBusyId] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -108,14 +115,24 @@ const UserDashboard = () => {
   const loadUserHistory = useCallback(async () => {
     if (!getStoredToken()) return;
     try {
-      const res = await api.get(buildApiUrl("/user/sessions"), {
-        headers: getAuthHeaders(),
-      });
-      if (Array.isArray(res?.data?.sessions)) {
-        setSessions(res.data.sessions);
+      const [sesRes, entRes] = await Promise.all([
+        api.get(buildApiUrl("/user/sessions"), { headers: getAuthHeaders() }),
+        api
+          .get(buildApiUrl("/user/entitlements"), { headers: getAuthHeaders() })
+          .catch(() => null),
+      ]);
+      if (Array.isArray(sesRes?.data?.sessions)) {
+        setSessions(sesRes.data.sessions);
       }
-      if (Array.isArray(res?.data?.favoriteListeners)) {
-        setFavoriteListeners(res.data.favoriteListeners);
+      if (Array.isArray(sesRes?.data?.favoriteListeners)) {
+        setFavoriteListeners(sesRes.data.favoriteListeners);
+      }
+      if (entRes?.data) {
+        setEntitlements({
+          priorityCredits: Number(entRes.data.priorityCredits) || 0,
+          isPassActive: Boolean(entRes.data.isPassActive),
+          passExpiresAt: entRes.data.passExpiresAt || null,
+        });
       }
     } catch {
       // Non-blocking
@@ -181,6 +198,10 @@ const UserDashboard = () => {
           language: selectedLanguage,
           ...(targetListener?.id
             ? { preferredListenerId: String(targetListener.id) }
+            : {}),
+          ...(usePriority &&
+          (entitlements.isPassActive || entitlements.priorityCredits > 0)
+            ? { usePriority: true }
             : {}),
         },
         { headers: getAuthHeaders() }
@@ -334,6 +355,28 @@ const UserDashboard = () => {
                 <X className="h-4 w-4" />
               </button>
             </div>
+          )}
+
+          {(entitlements.isPassActive || entitlements.priorityCredits > 0) && (
+            <label className="flex items-center gap-2.5 rounded-2xl border border-[#e6b88a]/35 bg-[#e6b88a]/10 px-4 py-3 text-xs text-[#f2ede4] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={usePriority}
+                onChange={(e) => setUsePriority(e.target.checked)}
+                className="accent-[#e6b88a]"
+              />
+              <Zap className="h-4 w-4 text-[#e6b88a] shrink-0" />
+              <span>
+                Use priority matching{" "}
+                <span className="text-[#98a3a1]">
+                  {entitlements.isPassActive
+                    ? "(included in your active pass)"
+                    : `(uses 1 of ${entitlements.priorityCredits} credit${
+                        entitlements.priorityCredits === 1 ? "" : "s"
+                      })`}
+                </span>
+              </span>
+            </label>
           )}
 
           {/* CTA */}

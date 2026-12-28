@@ -65,6 +65,7 @@ export const sendTelegramCallInvite = async ({
   topic,
   language,
   preferredListenerName,
+  isPriority = false,
   joinUrl,
   fetchImpl = fetch,
 }) => {
@@ -77,7 +78,9 @@ export const sendTelegramCallInvite = async ({
 
   const timestamp = new Date().toISOString().replace("T", " ").slice(0, 16) + " UTC";
   const lines = [
-    "<b>EmoMate Support Request</b>",
+    isPriority
+      ? "<b>[PRIORITY] EmoMate Support Request</b>"
+      : "<b>EmoMate Support Request</b>",
     "",
     `<b>User:</b> ${escapeHtml(callerName || "Anonymous")}`,
   ];

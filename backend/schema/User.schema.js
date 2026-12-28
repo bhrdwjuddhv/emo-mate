@@ -25,6 +25,22 @@ const userSchema = new mongoose.Schema({
       ref: "Listener",
     },
   ],
+  entitlements: {
+    priorityCredits: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    passExpiresAt: {
+      type: Date,
+      default: null,
+    },
+    totalPaidInr: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+  },
   createdAt: { 
     type: Date, 
     default: Date.now 
