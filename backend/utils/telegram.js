@@ -19,11 +19,24 @@ export const getTelegramChatIds = () => {
   return [...new Set(ids)];
 };
 
+export const getAdminTelegramChatIds = () => {
+  const raw = process.env.TELEGRAM_ADMIN_CHAT_IDS || "";
+  const adminIds = raw
+    .split(",")
+    .map((id) => id.trim())
+    .filter((id) => CHAT_ID_PATTERN.test(id));
+  const uniqueAdminIds = [...new Set(adminIds)];
+  return uniqueAdminIds.length > 0 ? uniqueAdminIds : getTelegramChatIds();
+};
+
 export const getTelegramBotToken = () =>
   process.env.TELEGRAM_BOT_TOKEN?.trim() || "";
 
 export const isTelegramConfigured = () =>
   Boolean(getTelegramBotToken() && getTelegramChatIds().length > 0);
+
+export const isAdminTelegramConfigured = () =>
+  Boolean(getTelegramBotToken() && getAdminTelegramChatIds().length > 0);
 
 export const getFrontendBaseUrl = () => {
   const configured = process.env.FRONTEND_URL?.trim().replace(/\/+$/, "");
@@ -128,7 +141,7 @@ export const sendTelegramReportAlert = async ({
   fetchImpl = fetch,
 }) => {
   const botToken = getTelegramBotToken();
-  const chatIds = getTelegramChatIds();
+  const chatIds = getAdminTelegramChatIds();
   if (!botToken || chatIds.length === 0) {
     return { sentCount: 0, failedCount: 0, total: 0 };
   }
@@ -142,6 +155,97 @@ export const sendTelegramReportAlert = async ({
   if (listenerId) lines.push(`<b>Listener:</b> <code>${escapeHtml(listenerId)}</code>`);
   if (details) lines.push(`<b>Details:</b> ${escapeHtml(details.slice(0, 400))}`);
   const text = lines.join("\n");
+  const endpoint = `${TELEGRAM_API_BASE}/bot${botToken}/sendMessage`;
+
+  const results = await Promise.allSettled(
+    chatIds.map(async (chatId) => {
+      const response = await fetchImpl(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text,
+          parse_mode: "HTML",
+          disable_web_page_preview: true,
+        }),
+        signal: AbortSignal.timeout(TELEGRAM_REQUEST_TIMEOUT_MS),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return chatId;
+    })
+  );
+
+  const sentCount = results.filter((r) => r.status === "fulfilled").length;
+  return { sentCount, failedCount: results.length - sentCount, total: results.length };
+};
+
+export const sendTelegramLowRatingAlert = async ({
+  rating,
+  experience,
+  feeling,
+  thoughts,
+  roomId,
+  fetchImpl = fetch,
+}) => {
+  const botToken = getTelegramBotToken();
+  const chatIds = getAdminTelegramChatIds();
+  if (!botToken || chatIds.length === 0) {
+    return { sentCount: 0, failedCount: 0, total: 0 };
+  }
+
+  const lines = [
+    "<b>EmoMate Low-Rating Feedback</b>",
+    "",
+    `<b>Rating:</b> ${escapeHtml(rating)} / 5`,
+  ];
+  if (experience) lines.push(`<b>Experience:</b> ${escapeHtml(experience)}`);
+  if (feeling) lines.push(`<b>Feeling:</b> ${escapeHtml(feeling)}`);
+  if (roomId) lines.push(`<b>Room:</b> <code>${escapeHtml(roomId)}</code>`);
+  if (thoughts) lines.push(`<b>Thoughts:</b> ${escapeHtml(thoughts.slice(0, 400))}`);
+  const text = lines.join("\n");
+  const endpoint = `${TELEGRAM_API_BASE}/bot${botToken}/sendMessage`;
+
+  const results = await Promise.allSettled(
+    chatIds.map(async (chatId) => {
+      const response = await fetchImpl(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text,
+          parse_mode: "HTML",
+          disable_web_page_preview: true,
+        }),
+        signal: AbortSignal.timeout(TELEGRAM_REQUEST_TIMEOUT_MS),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return chatId;
+    })
+  );
+
+  const sentCount = results.filter((r) => r.status === "fulfilled").length;
+  return { sentCount, failedCount: results.length - sentCount, total: results.length };
+};
+
+export const sendTelegramPasswordResetAlert = async ({
+  email,
+  resetUrl,
+  fetchImpl = fetch,
+}) => {
+  const botToken = getTelegramBotToken();
+  const chatIds = getAdminTelegramChatIds();
+  if (!botToken || chatIds.length === 0) {
+    return { sentCount: 0, failedCount: 0, total: 0 };
+  }
+
+  const text = [
+    "<b>EmoMate Listener Password Reset</b>",
+    "",
+    `<b>Listener Email:</b> ${escapeHtml(email)}`,
+    "<b>Expires:</b> 30 minutes (single use)",
+    "",
+    `Forward securely to the listener:\n${escapeHtml(resetUrl)}`,
+  ].join("\n");
   const endpoint = `${TELEGRAM_API_BASE}/bot${botToken}/sendMessage`;
 
   const results = await Promise.allSettled(

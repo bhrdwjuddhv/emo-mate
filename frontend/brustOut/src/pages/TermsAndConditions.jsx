@@ -94,8 +94,9 @@ export default function TermsAndConditions() {
 
             <ul className="list-disc pl-6 space-y-1 mb-4">
               <li>Emergency (India): 112</li>
-              <li>Suicide Helpline: 9152987821</li>
-              <li>Vandrevala Foundation: 1860 2662 345</li>
+              <li>Tele-MANAS (India, 24/7 Toll-Free): 14416 / 1800-891-4416</li>
+              <li>Vandrevala Foundation (India, 24/7): +91 9999 666 555</li>
+              <li>iCALL (TISS, India): 022-25521111</li>
             </ul>
 
             <p className="mb-3">

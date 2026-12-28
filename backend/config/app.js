@@ -24,8 +24,11 @@ import {
 import { createRateLimiter } from "../utils/rateLimit.js";
 import {
   getFrontendBaseUrl,
+  isAdminTelegramConfigured,
   isTelegramConfigured,
   sendTelegramCallInvite,
+  sendTelegramLowRatingAlert,
+  sendTelegramPasswordResetAlert,
   sendTelegramReportAlert,
 } from "../utils/telegram.js";
 import {
@@ -148,6 +151,8 @@ const toPublicListener = (listener) => ({
 export const createApp = ({
   sendCallInvite = sendTelegramCallInvite,
   sendReportAlert = sendTelegramReportAlert,
+  sendLowRatingAlert = sendTelegramLowRatingAlert,
+  sendPasswordResetAlert = sendTelegramPasswordResetAlert,
 } = {}) => {
   const app = express();
 
@@ -200,6 +205,12 @@ export const createApp = ({
     windowMs: 15 * 60 * 1000,
     max: 10,
     message: "Too many reports submitted. Please wait before trying again.",
+  });
+
+  const passwordResetLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 5,
+    message: "Too many password reset requests. Please try again later.",
   });
 
   const parsedCooldown = Number(process.env.CALL_INVITE_COOLDOWN_MS);
@@ -375,6 +386,37 @@ export const createApp = ({
       return res.status(200).json({
         username: user.username,
         token,
+      });
+    })
+  );
+
+  // Delete authenticated anonymous user account & unlink metadata
+  app.delete(
+    "/user/me",
+    requireAuth,
+    requireRole("user"),
+    asyncHandler(async (req, res) => {
+      const userId = req.user.sub;
+      if (!mongoose.Types.ObjectId.isValid(userId)) {
+        return res.status(400).json({ error: "Invalid user id" });
+      }
+
+      const deleted = await User.findByIdAndDelete(userId);
+      if (!deleted) {
+        return res.status(404).json({ error: "Account not found" });
+      }
+
+      await Promise.allSettled([
+        RoomRequest.updateMany(
+          { userId },
+          { $unset: { userId: "" }, callerName: "Deleted user" }
+        ),
+        Feedback.updateMany({ userId }, { $unset: { userId: "" } }),
+      ]);
+
+      return res.status(200).json({
+        deleted: true,
+        message: "Your anonymous account has been deleted.",
       });
     })
   );
@@ -592,6 +634,95 @@ export const createApp = ({
     })
   );
 
+  // Listener forgot password (sends single-use expiring link to admin Telegram)
+  app.post(
+    "/listener/forgot-password",
+    passwordResetLimiter,
+    asyncHandler(async (req, res) => {
+      const body = isPlainObject(req.body) ? req.body : {};
+      const { email: rawEmail } = body;
+
+      if (typeof rawEmail !== "string" || !isValidEmail(rawEmail)) {
+        return res.status(400).json({ error: "Please enter a valid email." });
+      }
+
+      const email = normalizeEmail(rawEmail);
+      const listener = await Listener.findOne({ email });
+
+      if (listener) {
+        const rawToken = crypto.randomBytes(32).toString("hex");
+        const tokenHash = crypto
+          .createHash("sha256")
+          .update(rawToken)
+          .digest("hex");
+        const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
+
+        await Listener.findByIdAndUpdate(listener._id, {
+          resetPasswordTokenHash: tokenHash,
+          resetPasswordExpiresAt: expiresAt,
+        });
+
+        const resetUrl = `${getFrontendBaseUrl()}/listener-reset-password?token=${encodeURIComponent(
+          rawToken
+        )}`;
+
+        if (isAdminTelegramConfigured()) {
+          Promise.resolve(
+            sendPasswordResetAlert({ email: listener.email, resetUrl })
+          ).catch(() => {});
+        }
+      }
+
+      return res.status(200).json({
+        message:
+          "If that listener account exists, a password reset link has been sent for review.",
+      });
+    })
+  );
+
+  // Listener complete password reset using single-use token
+  app.post(
+    "/listener/reset-password",
+    passwordResetLimiter,
+    asyncHandler(async (req, res) => {
+      const body = isPlainObject(req.body) ? req.body : {};
+      const { token, password } = body;
+
+      if (typeof token !== "string" || !/^[a-f0-9]{64}$/i.test(token.trim())) {
+        return res.status(400).json({ error: "Invalid or expired reset token." });
+      }
+
+      const passwordCheck = validatePassword(password);
+      if (!passwordCheck.valid) {
+        return res.status(400).json({ error: passwordCheck.error });
+      }
+
+      const tokenHash = crypto
+        .createHash("sha256")
+        .update(token.trim())
+        .digest("hex");
+
+      const listener = await Listener.findOne({
+        resetPasswordTokenHash: tokenHash,
+        resetPasswordExpiresAt: { $gt: new Date() },
+      });
+
+      if (!listener) {
+        return res.status(400).json({ error: "Invalid or expired reset token." });
+      }
+
+      const hashedPassword = await bcrypt.hash(password, BCRYPT_SALT_ROUNDS);
+      await Listener.findByIdAndUpdate(listener._id, {
+        password: hashedPassword,
+        $unset: { resetPasswordTokenHash: "", resetPasswordExpiresAt: "" },
+      });
+
+      return res.status(200).json({
+        message: "Password updated successfully. You can sign in now.",
+      });
+    })
+  );
+
   // Public aggregate of listener availability (no personal info or emails)
   app.get(
     "/listeners/online-summary",
@@ -735,7 +866,34 @@ export const createApp = ({
         });
       }
 
-      return res.status(201).json({ request });
+      // Automatically notify listeners via Telegram when a user opens a private room
+      let telegramNotified = false;
+      const now = Date.now();
+      const cooldownUntil = roomInviteTimestamps.get(roomId);
+      if (isTelegramConfigured() && (!cooldownUntil || now >= cooldownUntil)) {
+        const inviteToken = signRoomInviteToken({ roomId, role: "listener" });
+        const joinUrl = `${getFrontendBaseUrl()}/room/${encodeURIComponent(
+          roomId
+        )}?name=Listener&invite=${encodeURIComponent(inviteToken)}`;
+
+        try {
+          const result = await sendCallInvite({
+            roomId,
+            callerName,
+            topic,
+            language,
+            joinUrl,
+          });
+          if (result && result.sentCount > 0) {
+            telegramNotified = true;
+            roomInviteTimestamps.set(roomId, now + callInviteCooldownMs);
+          }
+        } catch {
+          // Non-blocking: room request still succeeds even if Telegram fails
+        }
+      }
+
+      return res.status(201).json({ request, telegramNotified });
     })
   );
 
@@ -1049,6 +1207,19 @@ export const createApp = ({
           userId,
         });
         const saved = await feedback.save();
+
+        if (rating <= 2 && isAdminTelegramConfigured()) {
+          Promise.resolve(
+            sendLowRatingAlert({
+              rating,
+              experience: safeExperience,
+              feeling: safeFeeling,
+              thoughts: safeThoughts,
+              roomId: safeRoomId,
+            })
+          ).catch(() => {});
+        }
+
         return res.status(201).json({
           message: "Thank you for your feedback",
           feedbackId: saved._id,
@@ -1116,7 +1287,7 @@ export const createApp = ({
         });
         const saved = await report.save();
 
-        if (isTelegramConfigured()) {
+        if (isAdminTelegramConfigured()) {
           Promise.resolve(
             sendReportAlert({
               reason,

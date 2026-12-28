@@ -169,6 +169,14 @@ export default function ListenerAuth() {
 
           <div className="mt-6 pt-5 border-t border-[rgba(232,224,210,0.08)] flex flex-col gap-2 text-center text-xs text-[#98a3a1]">
             <p>
+              <Link
+                to="/listener-reset-password"
+                className="text-[#98a3a1] hover:text-[#f2ede4] hover:underline"
+              >
+                Forgot password?
+              </Link>
+            </p>
+            <p>
               New listener?{" "}
               <Link
                 to="/listener-onboarding"

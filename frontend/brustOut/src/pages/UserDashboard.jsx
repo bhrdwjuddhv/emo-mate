@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowRight, Globe, HeartHandshake, Sparkles } from "lucide-react";
+import { ArrowRight, Globe, HeartHandshake, Sparkles, Trash2 } from "lucide-react";
 import {
   api,
   buildApiUrl,
   clearAuthSession,
+  getApiErrorMessage,
   getAuthenticatedUser,
   getAuthHeaders,
   getStoredToken,
@@ -12,6 +13,7 @@ import {
   SUPPORT_LANGUAGES,
   SUPPORT_TOPICS,
 } from "../lib/api";
+import socket from "../socket/socket.jsx";
 
 const createRoomId = () =>
   typeof crypto !== "undefined" && crypto.randomUUID
@@ -30,6 +32,9 @@ const UserDashboard = () => {
     languages: [],
   });
   const [starting, setStarting] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
 
   useEffect(() => {
     const syncAuth = () => {
@@ -81,8 +86,9 @@ const UserDashboard = () => {
     setStarting(true);
 
     const roomId = createRoomId();
+    let notified = false;
     try {
-      await api.post(
+      const res = await api.post(
         buildApiUrl("/rooms/request"),
         {
           roomId,
@@ -91,6 +97,7 @@ const UserDashboard = () => {
         },
         { headers: getAuthHeaders() }
       );
+      notified = Boolean(res?.data?.telegramNotified);
     } catch {
       // Still let user enter room and ping Telegram even if request log fails
     }
@@ -100,8 +107,27 @@ const UserDashboard = () => {
       topic: selectedTopic,
       lang: selectedLanguage,
     });
+    if (notified) params.set("notified", "1");
     setStarting(false);
     navigate(`/room/${encodeURIComponent(roomId)}?${params.toString()}`);
+  };
+
+  const handleDeleteAccount = async () => {
+    if (deleting) return;
+    setDeleting(true);
+    setDeleteError("");
+    try {
+      await api.delete(buildApiUrl("/user/me"), { headers: getAuthHeaders() });
+      if (socket.connected) socket.disconnect();
+      clearAuthSession();
+      navigate("/", { replace: true });
+    } catch (err) {
+      setDeleteError(
+        getApiErrorMessage(err, "Could not delete your account right now.")
+      );
+    } finally {
+      setDeleting(false);
+    }
   };
 
   if (!username) return null;
@@ -263,6 +289,58 @@ const UserDashboard = () => {
             </div>
           </div>
         </div>
+
+        {/* Privacy Controls */}
+        <section className="sanctuary-card border-[#f28482]/25 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <p className="font-mono-label text-[10px] uppercase tracking-wider text-[#f28482]">
+              Privacy control
+            </p>
+            <h3 className="mt-1 font-display text-lg text-[#f2ede4]">
+              Delete my anonymous account
+            </h3>
+            <p className="mt-1 text-xs text-[#98a3a1]">
+              Permanently deletes your alias and unlinks any session metadata.
+              This cannot be undone.
+            </p>
+            {deleteError && (
+              <p role="alert" className="mt-2 text-xs text-[#f28482]">
+                {deleteError}
+              </p>
+            )}
+          </div>
+
+          {confirmDelete ? (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(false)}
+                disabled={deleting}
+                className="sanctuary-ghost-btn rounded-full px-4 py-2 text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteAccount}
+                disabled={deleting}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#f28482] px-4 py-2 text-xs font-semibold text-[#1a0d0d] hover:opacity-90 disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {deleting ? "Deleting…" : "Confirm delete"}
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmDelete(true)}
+              className="shrink-0 inline-flex items-center gap-1.5 rounded-full border border-[#f28482]/45 px-4 py-2 text-xs font-medium text-[#f28482] hover:bg-[#f28482]/12 transition"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete account
+            </button>
+          )}
+        </section>
       </div>
     </div>
   );

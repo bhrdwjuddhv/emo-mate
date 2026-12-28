@@ -895,6 +895,128 @@ describe("HTTP routes", () => {
       else process.env.ADMIN_KEY = savedAdminKey;
     }
   });
+
+  test("auto-notifies on room open, alerts admin on low rating, deletes user account, and resets listener password", async (t) => {
+    const savedToken = process.env.TELEGRAM_BOT_TOKEN;
+    const savedChats = process.env.TELEGRAM_CHAT_IDS;
+    const savedAdminChats = process.env.TELEGRAM_ADMIN_CHAT_IDS;
+    const callInvites = [];
+    const lowRatingAlerts = [];
+    const resetAlerts = [];
+
+    try {
+      process.env.TELEGRAM_BOT_TOKEN = "123456:fake-token";
+      process.env.TELEGRAM_CHAT_IDS = "111";
+      process.env.TELEGRAM_ADMIN_CHAT_IDS = "999";
+
+      const { server, baseUrl } = await startTestServer({
+        sendCallInvite: async (payload) => {
+          callInvites.push(payload);
+          return { sentCount: 1, failedCount: 0, total: 1 };
+        },
+        sendLowRatingAlert: async (payload) => {
+          lowRatingAlerts.push(payload);
+          return { sentCount: 1, failedCount: 0, total: 1 };
+        },
+        sendPasswordResetAlert: async (payload) => {
+          resetAlerts.push(payload);
+          return { sentCount: 1, failedCount: 0, total: 1 };
+        },
+      });
+      servers.push(server);
+
+      const userToken = signToken({
+        sub: "507f1f77bcf86cd799439011",
+        username: "softwind",
+        role: "user",
+      });
+
+      // Auto-notify when opening private room
+      t.mock.method(RoomRequest, "findOneAndUpdate", async () => ({
+        roomId: "room-auto-1",
+        callerName: "softwind",
+        topic: "Breakup",
+        language: "Hindi",
+        status: "waiting",
+      }));
+      const opened = await jsonFetch(`${baseUrl}/rooms/request`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${userToken}` },
+        body: JSON.stringify({
+          roomId: "room-auto-1",
+          topic: "Breakup",
+          language: "Hindi",
+        }),
+      });
+      assert.equal(opened.status, 201);
+      assert.equal(opened.body.telegramNotified, true);
+      assert.equal(callInvites.length, 1);
+      assert.equal(callInvites[0].topic, "Breakup");
+
+      // Low-rating (1-2 stars) triggers admin alert
+      t.mock.method(Feedback.prototype, "save", async () => ({
+        _id: "507f1f77bcf86cd799439055",
+      }));
+      const lowFb = await jsonFetch(`${baseUrl}/api/feedback`, {
+        method: "POST",
+        body: JSON.stringify({ rating: 2, thoughts: "Long wait" }),
+      });
+      assert.equal(lowFb.status, 201);
+      assert.equal(lowRatingAlerts.length, 1);
+      assert.equal(lowRatingAlerts[0].rating, 2);
+
+      // Delete anonymous account
+      t.mock.method(User, "findByIdAndDelete", async () => ({
+        _id: "507f1f77bcf86cd799439011",
+      }));
+      t.mock.method(RoomRequest, "updateMany", async () => ({ modifiedCount: 1 }));
+      t.mock.method(Feedback, "updateMany", async () => ({ modifiedCount: 1 }));
+      const delRes = await jsonFetch(`${baseUrl}/user/me`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${userToken}` },
+      });
+      assert.equal(delRes.status, 200);
+      assert.equal(delRes.body.deleted, true);
+
+      // Listener forgot-password stores hash & sends alert; reset-password consumes token
+      let savedHash = null;
+      t.mock.method(Listener, "findOne", async (filter) => {
+        if (filter.email === "ananya@example.com") {
+          return { _id: "507f1f77bcf86cd799439022", email: "ananya@example.com" };
+        }
+        if (filter.resetPasswordTokenHash === savedHash) {
+          return { _id: "507f1f77bcf86cd799439022", email: "ananya@example.com" };
+        }
+        return null;
+      });
+      t.mock.method(Listener, "findByIdAndUpdate", async (_id, update) => {
+        if (update.resetPasswordTokenHash) savedHash = update.resetPasswordTokenHash;
+        return { _id };
+      });
+
+      const forgot = await jsonFetch(`${baseUrl}/listener/forgot-password`, {
+        method: "POST",
+        body: JSON.stringify({ email: "ananya@example.com" }),
+      });
+      assert.equal(forgot.status, 200);
+      assert.equal(resetAlerts.length, 1);
+      const resetToken = new URL(resetAlerts[0].resetUrl).searchParams.get("token");
+      assert.ok(resetToken && savedHash && savedHash !== resetToken);
+
+      const resetOk = await jsonFetch(`${baseUrl}/listener/reset-password`, {
+        method: "POST",
+        body: JSON.stringify({ token: resetToken, password: "newpassword123" }),
+      });
+      assert.equal(resetOk.status, 200);
+    } finally {
+      if (savedToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+      else process.env.TELEGRAM_BOT_TOKEN = savedToken;
+      if (savedChats === undefined) delete process.env.TELEGRAM_CHAT_IDS;
+      else process.env.TELEGRAM_CHAT_IDS = savedChats;
+      if (savedAdminChats === undefined) delete process.env.TELEGRAM_ADMIN_CHAT_IDS;
+      else process.env.TELEGRAM_ADMIN_CHAT_IDS = savedAdminChats;
+    }
+  });
 });
 
 describe("Telegram utility", () => {

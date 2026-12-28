@@ -1,6 +1,5 @@
 import { useState } from "react";
 import {
-  Star,
   MessageCircle,
   Phone,
   Info,
@@ -17,9 +16,8 @@ export default function UserToListener() {
 
   const listener = {
     id: "L-001",
-    name: "Listener L-001",
-    tagline: "Here to listen without judgment",
-    rating: 5,
+    name: "Sample Peer Listener",
+    tagline: "Here to listen without judgment (sample preview profile)",
     about: `This listener provides a safe and calm space for you to express your thoughts freely.
 They focus on listening with empathy and patience, without giving advice or judgment.
 
@@ -50,16 +48,7 @@ Your feelings are valid, and you are not alone here.`,
                 {listener.name}
               </h1>
 
-              <div className="flex items-center gap-1 mt-2">
-                {[...Array(listener.rating)].map((_, i) => (
-                  <Star
-                    key={i}
-                    className="w-4 h-4 fill-[#e6b88a] text-[#e6b88a]"
-                  />
-                ))}
-              </div>
-
-              <p className="mt-3 text-[#98a3a1] text-sm">{listener.tagline}</p>
+              <p className="mt-2 text-[#98a3a1] text-sm">{listener.tagline}</p>
 
               <div className="flex gap-2.5 mt-4">
                 {[

@@ -23,6 +23,7 @@ import Error404 from "./pages/error404.jsx";
 import Contact from "./pages/Contact.jsx";
 import CrisisResources from "./pages/CrisisResources.jsx";
 import ListenerAuth from "./pages/ListenerAuth.jsx";
+import ListenerResetPassword from "./pages/ListenerResetPassword.jsx";
 import AdminPanel from "./pages/AdminPanel.jsx";
 
 function Home() {
@@ -39,6 +40,7 @@ export default function App() {
         <Route path="/signup" element={<SignUp />} />
         <Route path="/listener-onboarding" element={<ListenerOnboarding />} />
         <Route path="/listener-login" element={<ListenerAuth />} />
+        <Route path="/listener-reset-password" element={<ListenerResetPassword />} />
         <Route path="/admin" element={<AdminPanel />} />
         <Route path="/listener" element={<ListenerProfile />} />
         <Route path="/listener/:id" element={<UserToListener />} />

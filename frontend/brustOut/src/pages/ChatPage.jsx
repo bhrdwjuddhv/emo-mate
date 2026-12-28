@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useLocation, useNavigate } from "react-router-dom";
-import { Bell, Mic, Video } from "lucide-react";
+import { Bell, LifeBuoy, Mic, Phone, Video, X } from "lucide-react";
 import socket, { connectSocket } from "../socket/socket.jsx";
 import { createPeerConnection } from "../lib/webrtc";
+import { containsCrisisLanguage } from "../lib/crisisDetection";
+import { Link } from "react-router-dom";
 import {
   api,
   buildApiUrl,
@@ -31,12 +33,16 @@ export default function ChatRoomPage() {
   const inviteToken = searchParams.get("invite")?.trim() || "";
   const queryTopic = searchParams.get("topic")?.trim() || "";
   const queryLang = searchParams.get("lang")?.trim() || "";
+  const autoNotified = searchParams.get("notified") === "1";
   const name = queryName || getStoredUser() || "Anonymous";
 
   const [message, setMessage] = useState("");
   const [messages, setMessages] = useState([]);
-  const [statusNotice, setStatusNotice] = useState("");
-  const [noticeTone, setNoticeTone] = useState("info");
+  const [statusNotice, setStatusNotice] = useState(
+    autoNotified ? "Listeners were automatically alerted on Telegram." : ""
+  );
+  const [noticeTone, setNoticeTone] = useState(autoNotified ? "success" : "info");
+  const [showCrisisCard, setShowCrisisCard] = useState(false);
   const [peerName, setPeerName] = useState("");
   const [claimedByName, setClaimedByName] = useState("");
   const [topic, setTopic] = useState(queryTopic);
@@ -312,12 +318,16 @@ export default function ChatRoomPage() {
     };
 
     const handleReceiveMessage = (data) => {
+      const incomingText = data?.message || "";
+      if (containsCrisisLanguage(incomingText)) {
+        setShowCrisisCard(true);
+      }
       messageCounterRef.current += 1;
       setMessages((prev) => [
         ...prev,
         {
           sender: data?.name || "Listener",
-          text: data?.message || "",
+          text: incomingText,
           time: formatTime(),
           isOwn: false,
           id: `${Date.now()}-${messageCounterRef.current}`,
@@ -447,6 +457,10 @@ export default function ChatRoomPage() {
   const handleSendMessage = (textArg) => {
     const text = (typeof textArg === "string" ? textArg : message).trim();
     if (!text) return;
+
+    if (containsCrisisLanguage(text)) {
+      setShowCrisisCard(true);
+    }
 
     socket.emit("send-message", { roomId, message: text, name });
 
@@ -583,6 +597,68 @@ export default function ChatRoomPage() {
           className={`border-b px-4 py-2 text-center text-xs ${noticeClasses}`}
         >
           {statusNotice}
+        </div>
+      )}
+
+      {/* Gentle dismissible in-chat crisis support card */}
+      {showCrisisCard && (
+        <div
+          role="region"
+          aria-label="Crisis support helplines"
+          className="border-b border-[#f28482]/35 bg-[#1b1212] px-4 py-3"
+        >
+          <div className="mx-auto flex max-w-4xl items-start justify-between gap-3">
+            <div className="space-y-2 text-xs">
+              <div className="flex items-center gap-2 text-[#f28482] font-semibold">
+                <LifeBuoy className="h-4 w-4 shrink-0" />
+                <span>You don&apos;t have to carry this alone — free 24/7 help is available right now.</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <a
+                  href="tel:14416"
+                  className="inline-flex items-center gap-1 rounded-full border border-[#f28482]/45 bg-[#f28482]/15 px-3 py-1 text-[#f2ede4] hover:bg-[#f28482]/25"
+                >
+                  <Phone className="h-3 w-3" />
+                  Tele-MANAS: 14416
+                </a>
+                <a
+                  href="tel:+919999666555"
+                  className="inline-flex items-center gap-1 rounded-full border border-[#f28482]/45 bg-[#f28482]/15 px-3 py-1 text-[#f2ede4] hover:bg-[#f28482]/25"
+                >
+                  <Phone className="h-3 w-3" />
+                  Vandrevala: +91 9999 666 555
+                </a>
+                <a
+                  href="tel:02225521111"
+                  className="inline-flex items-center gap-1 rounded-full border border-[#f28482]/45 bg-[#f28482]/15 px-3 py-1 text-[#f2ede4] hover:bg-[#f28482]/25"
+                >
+                  iCALL: 022-25521111
+                </a>
+                <a
+                  href="tel:988"
+                  className="inline-flex items-center gap-1 rounded-full border border-[#f28482]/45 bg-[#f28482]/15 px-3 py-1 text-[#f2ede4] hover:bg-[#f28482]/25"
+                >
+                  US: 988
+                </a>
+                <Link
+                  to="/crisis-resources"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center rounded-full border border-[rgba(232,224,210,0.2)] px-3 py-1 text-[#98a3a1] hover:text-[#f2ede4]"
+                >
+                  All helplines →
+                </Link>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowCrisisCard(false)}
+              aria-label="Dismiss crisis support card"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#98a3a1] hover:bg-white/10 hover:text-[#f2ede4]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
       )}
 

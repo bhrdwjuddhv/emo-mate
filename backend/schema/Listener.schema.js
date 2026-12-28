@@ -113,6 +113,16 @@ const listenerSchema = new mongoose.Schema({
     default: Date.now,
   },
 
+  resetPasswordTokenHash: {
+    type: String,
+    select: false,
+  },
+
+  resetPasswordExpiresAt: {
+    type: Date,
+    select: false,
+  },
+
   createdAt: {
     type: Date,
     default: Date.now,
